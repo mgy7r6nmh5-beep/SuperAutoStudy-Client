@@ -108,7 +108,8 @@
 - 主包里只留一个下载器 `client/ocr_installer.py`，**不含**任何 OCR 运行时和模型
 - 设置页「验证码自动识别」一行显示当前状态，没装时是一个「下载组件」按钮
 - 点一下后台下载 → SHA256 校验 → 解压到 `python/Lib/site-packages/` 和 `client/`
-- 三个下载源依次尝试：GitHub 官方 → `ghfast.top` → `gh-proxy.com`，哪个通用哪个
+- 三个下载源依次尝试：`ghfast.top` → `gh-proxy.com` → GitHub 官方，哪个通用哪个
+  （镜像排前面，国内直连 GitHub 拉 release 资产基本都会读超时）
 - 没装组件时不影响刷课：碰到验证码就走原来的退避等待，不会报错崩掉
 
 ### 体积对比
@@ -148,9 +149,9 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---|---|
-| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `a0a5c5c6dd3126ec612c749c632f2d5e42da9d15162a683855af152de3f4ff63` |
-| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `f493efab3d7baa4248325ca4772ed7ceddbeb0039d2015e0ea80a26703d4107e` |
-| `SuperAutoStudy-client-1.0.23.zip` | 812.9 KB | `4c9b3910062dcb570b0d0b5a1eacbb4333a4e4c069de4036d2aef3494f334c4c` |
+| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `8440f54f20997e959063184734dd2ad014e3408763b593906deb97dc8ffa9799` |
+| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `329245298fbcaf919c5b196fb9fdac59ffda0ed6f260df23906f6934689ec292` |
+| `SuperAutoStudy-client-1.0.23.zip` | 813.1 KB | `366acfe4cd4fcca83994b3c974c34d5e5959e00b1679b66442ef5fd5bc4b548a` |
 | `SuperAutoStudy-ocr-1.0.23.zip` | 42.4 MB | `098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e` |
 
 便携包与安装包内容一致（自带 Python 3.13 运行时，846 个文件），

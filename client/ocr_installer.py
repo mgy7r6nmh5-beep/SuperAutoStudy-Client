@@ -57,9 +57,10 @@ def status():
 
 def _urls():
     direct = "https://github.com/{}/releases/download/{}/{}".format(REPO, RELEASE_TAG, OCR_ASSET)
-    out = [direct]
-    for m in MIRRORS:
-        out.append(m.rstrip("/") + "/" + direct)
+    # 镜像放前面：国内直连 github.com 拉 release 资产十次有九次读超时，
+    # 排第一只是白等 30 秒。直链留最后当兜底（海外网络反而它最快）。
+    out = [m.rstrip("/") + "/" + direct for m in MIRRORS]
+    out.append(direct)
     return out
 
 
