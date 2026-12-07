@@ -20,7 +20,13 @@ STORED_EXT = {".jar", ".zip", ".png", ".jpg", ".jpeg", ".gz", ".7z", ".mp4", ".x
 # ai-config.json 里是用户自己的大模型 key，quiz-dump 是抓题失败时的原始页面
 # （含账号 cookie 和课程内容）。就算有人手动把它们拷进了暂存树，这里也拦一道。
 SKIP_REL = {
+    # v1.0.23 起账号/cookie/密码存 SQLite，绝不能进发布包
+    "client/data.db",
+    "client/data.db-wal",
+    "client/data.db-shm",
+    "client/data.db.bak",
     "app/ai-config.json",
+    "app/ai-config.json.bak",
     "client/settings.json",
     # 日志和临时文件不该进发布包：boot.log 里有账号、课程名这些
     "app/boot.log",
@@ -50,7 +56,10 @@ for dirpath, dirnames, filenames in os.walk(SRC):
         parts = key.split("/")
         if (key in SKIP_REL
                 or any(p in SKIP_DIRS for p in parts[:-1])
-                or key.endswith(".pyc")):
+                or key.endswith(".pyc")
+                or key.endswith(".db") or key.endswith(".db-wal")
+                or key.endswith(".db-shm") or ".bak" in fn
+                or fn.startswith("data.db")):
             skipped.append(key)
             continue
         files.append((full, rel))

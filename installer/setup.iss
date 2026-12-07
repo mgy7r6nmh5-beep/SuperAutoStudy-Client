@@ -14,7 +14,7 @@
 ; ============================================================
 
 #define MyAppName "SuperAutoStudy"
-#define MyAppVersion "1.0.22"
+#define MyAppVersion "1.0.23"
 #define MyAppPublisher "SuperAutoStudy"
 #define MyAppExeName "launch.cmd"
 
@@ -32,7 +32,7 @@ AllowNoIcons=yes
 ; Install per-user, no admin prompt needed.
 PrivilegesRequired=lowest
 OutputDir=.
-OutputBaseFilename=SuperAutoStudy-Setup-1.0.22
+OutputBaseFilename=SuperAutoStudy-Setup-1.0.23
 SetupIconFile=SuperAutoStudy\app.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -43,8 +43,8 @@ UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\app.ico
 MinVersion=10.0
 SetupLogging=yes
-; OTA 前会停掉安装目录内的 java/python/mysqld；不再让 RestartManager
-; 因个别残留进程无法关闭而直接中止静默安装。
+; OTA stops java/python/mysqld in the app dir; do not let RestartManager
+; abort a silent install just because some leftover process is open.
 CloseApplications=no
 RestartApplications=no
 
@@ -74,7 +74,7 @@ Source: "SuperAutoStudy\mysql57\data\*"; DestDir: "{app}\mysql57\data"; Flags: i
 ; packager's absolute basedir/datadir, and mysqld launched with it reads a
 ; datadir that only exists on the build machine. client/server.py rewrites
 ; my.ini from the real install root on every start (Services.ensure_my_ini).
-Source: "SuperAutoStudy\*"; Excludes: "mysql57\data\*,client\settings.json,my.ini,diag-report.txt,*__pycache__*,*.pyc,mysql57\console.log*,mysql57\mysql-error.log,app\live.log,app\app.log,app\boot.log,app\ai-config.json,app\quiz-dump\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "SuperAutoStudy\*"; Excludes: "mysql57\data\*,client\data.db,client\data.db-wal,client\data.db-shm,client\data.db.bak,client\settings.json,my.ini,diag-report.txt,*__pycache__*,*.pyc,mysql57\console.log*,mysql57\mysql-error.log,app\live.log,app\app.log,app\boot.log,app\ai-config.json,app\quiz-dump\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"
