@@ -82,3 +82,6 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 client/data.db
+
+# 迁移标记 / 运行期状态文件
+client/.migrated*

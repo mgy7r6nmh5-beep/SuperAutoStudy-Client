@@ -32,8 +32,9 @@ FILES = [
     "client/engine.py",
     "client/aes_pure.py",
     "client/extras.py",
-    "client/_ocr_charset.py",
-    "client/ocr_mini.py",
+    # OCR 代码+模型不随主包走，只带这个按需下载器（ocr_mini/_ocr_charset/_ocr_model
+    # 由用户点「下载组件」时从 Releases 拉）
+    "client/ocr_installer.py",
     "client/engine_v2.py",
     "client/quiz_service.py",
     "client/ai_answer.py",

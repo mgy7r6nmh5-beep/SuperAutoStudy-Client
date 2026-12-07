@@ -37,6 +37,7 @@ import engine
 import engine_v2
 import quiz_service
 import migration
+import ocr_installer
 import self_heal
 
 STORE = engine.Store(os.path.join(BASE_DIR, "data.db"))
@@ -558,6 +559,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"code": 200, "data": data})
             except Exception as e:
                 return self._json({"code": 500, "msg": str(e), "error": str(e)})
+
+        if p == "/api/ocr/status":
+            return self._json({"ok": True, **ocr_installer.status()})
+
+        if p == "/api/ocr/install":
+            started = ocr_installer.install_async(log=_log)
+            return self._json({"ok": started,
+                               "msg": "开始下载" if started else "正在安装中"})
 
         if p == "/api/where":
             return self._json({"ok": True, "root": ROOT})

@@ -176,6 +176,7 @@ function render() {
   else if (S.view === 'settings') v.innerHTML = viewSettings(d);
 
   if (S.view === 'settings') {
+    refreshOcrStatus();
     renderUpdate(d);
     renderAiConfig();
     const shell = $('#logs-shell');
@@ -659,6 +660,20 @@ function viewSettings(d) {
             <option value="ask" ${s.notopen_action === 'ask' ? 'selected' : ''}>询问后跳过</option>
             <option value="continue" ${s.notopen_action === 'continue' ? 'selected' : ''}>直接跳过</option>
           </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">验证码自动识别</div>
+          <div class="setting-desc" id="ocr-desc">
+            遇到超星风控验证码时自动识别。需要额外下载识别组件（约 42 MB，
+            从 GitHub Releases 获取，官方慢会自动走镜像）。
+          </div>
+        </div>
+        <div class="setting-input">
+          <span id="ocr-state" class="hint">检测中…</span>
+          <button class="btn btn-sm" data-act="ocr-install" id="ocr-btn" style="margin-left:8px">下载组件</button>
         </div>
       </div>
 
@@ -1743,6 +1758,39 @@ async function toggleKeepAwake(el) {
   poll();
 }
 
+let ocrTimer = null;
+async function refreshOcrStatus() {
+  const st = $('#ocr-state'), btn = $('#ocr-btn');
+  if (!st) return;
+  try {
+    const r = await api('/api/ocr/status');
+    if (r.available) {
+      st.textContent = '已安装 · 可用';
+      st.style.color = 'var(--ok)';
+      if (btn) btn.style.display = 'none';
+    } else if (r.installing) {
+      st.textContent = (r.phase || '安装中') + ' ' + (r.progress || 0) + '%';
+      st.style.color = 'var(--fg-1)';
+      if (btn) { btn.disabled = true; btn.textContent = '安装中…'; }
+      // render() 每 2 秒也会进来一次，这里只保留一个待触发的定时器，别越堆越多
+      if (!ocrTimer) {
+        ocrTimer = setTimeout(() => { ocrTimer = null; refreshOcrStatus(); }, 1500);
+      }
+    } else {
+      st.textContent = r.error ? ('失败：' + r.error).slice(0, 40) : '未安装';
+      st.style.color = r.error ? 'var(--err)' : 'var(--fg-2)';
+      if (btn) { btn.disabled = false; btn.textContent = '下载组件'; btn.style.display = ''; }
+    }
+  } catch (e) { st.textContent = '查询失败'; }
+}
+
+async function doOcrInstall() {
+  const r = await api('/api/ocr/install', { method: 'POST', body: {} });
+  if (!r.ok) { toast(r.msg || '启动下载失败', 'err'); return; }
+  toast('开始下载识别组件（约 42 MB）', 'ok');
+  refreshOcrStatus();
+}
+
 async function doSaveSettings() {
   const r = await api('/api/settings', { method: 'POST', body: collectSettings() });
   if (!r.ok) { toast('保存失败', 'err'); return; }
@@ -1807,6 +1855,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'login') return doLogin();
   if (act === 'enroll') return doEnroll();
   if (act === 'save-settings') return doSaveSettings();
+  if (act === 'ocr-install') return doOcrInstall();
   if (act === 'update-check') return doUpdateCheck();
   if (act === 'update-apply') return doUpdateApply(el.dataset.mode);
 
