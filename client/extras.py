@@ -2,7 +2,7 @@
 """扩展功能：章节学习次数 / 外部通知 / 验证码。
 
 全部走 NetClient（已有 keep-alive 连接复用），不引入第三方依赖。
-验证码识别依赖可选的 ddddocr（装了才自动识别，没装则下载图片提示人工处理）。
+验证码识别依赖可选的 OCR 组件（设置页可下载，装了才自动识别，没装就退避等人工）。
 """
 
 import json
@@ -145,7 +145,7 @@ class Captcha:
         return st in (200, 302)
 
     def try_pass(self, log=print):
-        """尝试自动过验证码；没装 ddddocr 返回 False 让调用方提示人工。"""
+        """尝试自动过验证码；没装 OCR 组件返回 False 让调用方退避。"""
         if not self._ocr:
             return False
         img = self.fetch_image()

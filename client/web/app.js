@@ -612,22 +612,6 @@ function viewSettings(d) {
 
       <div class="setting-row">
         <div>
-          <div class="setting-name">自动签到</div>
-          <div class="setting-desc">
-            每门课开刷前，自动完成<strong>正在进行中</strong>的普通签到。
-            手势签到、位置签到、拍照签到无法代签，会如实记录在日志里。
-          </div>
-        </div>
-        <div class="setting-input">
-          <label class="check-item" style="padding-left:0">
-            <input type="checkbox" id="set-auto-sign" ${s.auto_sign ? 'checked' : ''}>
-            <span class="check-title" style="font-size:var(--t-sm)">开刷前自动签到</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div>
           <div class="setting-name">章节学习次数</div>
           <div class="setting-desc">
             任务点刷完后，轮询访问每个章节把「学习次数」刷到目标值。
@@ -1739,7 +1723,6 @@ async function doRowReset() {
 function collectSettings() {
   return {
     keep_awake: !!($('#set-keep-awake') || {}).checked,
-    auto_sign: !!($('#set-auto-sign') || {}).checked,
     add_learning_count: !!($('#set-learn-count') || {}).checked,
     learning_count_target: parseInt(($('#set-learn-target') || {}).value || '100', 10) || 100,
     notopen_action: ($('#set-notopen') || {}).value || 'retry',

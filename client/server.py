@@ -62,7 +62,6 @@ ENGINE = engine_v2.StudyEngine2(STORE, log_fn=_log,
 
 DEFAULT_SETTINGS = {
     "keep_awake": True,
-    "auto_sign": False,
     "add_learning_count": False,
     "learning_count_target": 100,
     "notopen_action": "retry",
