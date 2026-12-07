@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 
 # 引用 v1 里已验证正确的协议层和存储层
+import extras
 from engine import (REPORT_MAX_RETRIES, Store, UA, SEC_CH_UA, VIDEO_REFERER, BASE_MOOC1, BASE_MOOC2,
                     get_enc, cookie_to_dict, cookie_header, now_ms,
                     parse_chapter_pending, parse_course_card, parse_rt_candidates,
@@ -148,6 +149,26 @@ class NetClient:
     def post(self, url, data, headers=None):
         return self._req(url, data, headers, "POST")
 
+    def get_raw(self, url, headers=None):
+        """GET 原始字节（验证码图片等二进制）。"""
+        hdr = {"User-Agent": UA, "Cookie": cookie_header(self.cookies)}
+        if headers:
+            hdr.update(headers)
+        _await_risk_clear("get_raw")
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.netloc
+        path = parsed.path + (("?" + parsed.query) if parsed.query else "")
+        try:
+            with self._conn_lock:
+                conn = self._conn(host)
+            conn.request("GET", path, headers=hdr)
+            r = conn.getresponse()
+            return r.status, r.read()
+        except Exception:
+            with self._conn_lock:
+                self._drop(host)
+            return 0, b""
+
     def _req(self, url, data, headers, method):
         hdr = {"User-Agent": UA, "Sec-Ch-Ua": SEC_CH_UA,
                "Accept": "application/json, text/javascript, */*; q=0.01",
@@ -180,6 +201,17 @@ class NetClient:
                 text = smart_decode(raw)
                 self._cookies([v for k, v in r.getheaders() if k.lower() == "set-cookie"])
                 if r.status == 202 or "9010" in text[:2000]:
+                    # 命中 9010：先尝试自动过验证码（装了 ddddocr 才有效），
+                    # 过了就重试本次请求；没过或没装则进入退避。
+                    if attempt < 2 and not getattr(self, "_captcha_tried", False):
+                        self._captcha_tried = True
+                        try:
+                            import extras
+                            if extras.Captcha(self).try_pass(log=print):
+                                self._captcha_tried = False
+                                continue
+                        except Exception:
+                            pass
                     _enter_risk_backoff()
                     return r.status, text
                 _clear_risk_backoff()
@@ -405,10 +437,12 @@ class StudyEngine2:
     每步检查 ctx.cancel，切课时置位即可打断，不依赖 DB 状态。
     """
 
-    def __init__(self, store, log_fn=None, on_event=None):
+    def __init__(self, store, log_fn=None, on_event=None, settings_fn=None):
         self.store = store
         self.log = log_fn or (lambda m: None)
         self.on_event = on_event or (lambda t, d: None)
+        # 设置读取（签到/学习次数/通知/题库开关）
+        self.settings_fn = settings_fn or (lambda: {})
         self.ctx = EngineContext()
         self.cmd_q = queue.Queue()
         self.thread = None
@@ -611,6 +645,17 @@ class StudyEngine2:
             course = next((c for c in courses if c.get("title", "").strip() == self.ctx.course.strip()), None)
         if not course:
             raise EngineError("课程不在账号下: {}".format(self.ctx.course))
+        cfg = self.settings_fn() or {}
+        # 开刷前自动签到（只做进行中的普通签到）
+        if cfg.get("auto_sign"):
+            try:
+                self.ctx.detail = "自动签到"
+                n = extras.sign_in_course(net, course, log=self.log)
+                if n:
+                    self.log("自动签到完成 {} 个".format(n))
+            except Exception as e:
+                self.log("自动签到失败（不影响刷课）: {}".format(e))
+
         self.ctx.detail = "扫描章节"
         ok = self._scan_and_study(net, course, task)
         if self.ctx.cancel.is_set():
@@ -619,7 +664,37 @@ class StudyEngine2:
             self.store.queue_set_status(task["id"], PENDING)
             self.log("任务被切课中断，已回队列")
             return
+
+        # 任务点刷完后，若开启则刷章节学习次数
+        if ok and cfg.get("add_learning_count"):
+            try:
+                target = int(cfg.get("learning_count_target") or 100)
+                page = net.chapter_page(course)
+                kids = list(dict.fromkeys(
+                    re.findall(r'id=["\']cur(\d{1,20})["\']', page)))
+                self.ctx.detail = "学习次数 0/{}".format(target)
+                self.log("开始刷章节学习次数（目标 {} 次）".format(target))
+                done = extras.increase_learning_count(
+                    net, course, kids, target, log=self.log,
+                    cancel=self.ctx.cancel,
+                    progress=lambda d, t: setattr(
+                        self.ctx, "detail", "学习次数 {}/{}".format(d, t)))
+                self.log("学习次数完成 {}/{}".format(done, target))
+            except Exception as e:
+                self.log("学习次数失败（不影响任务点）: {}".format(e))
+
         self._finish(task, ok, None if ok else "未刷完")
+        # 完成/异常都推送通知
+        try:
+            url = (cfg.get("notify_url") or "").strip()
+            if url:
+                extras.notify(url,
+                              "刷课完成" if ok else "刷课异常",
+                              "{} · {}".format(self.ctx.course,
+                                               "任务点已完成" if ok else "未刷完，请查看日志"),
+                              log=self.log)
+        except Exception:
+            pass
 
     def _scan_and_study(self, net, course, task):
         page = net.chapter_page(course)
@@ -663,7 +738,23 @@ class StudyEngine2:
             self.log(self.ctx.detail)
             jobs, not_open = net.cards(course, kid)
             if not_open:
-                # 章节未开放：回滚一个索引重试（对齐 Java RollBackManager，3 次上限）
+                # 未开放章节策略：retry（回滚重试，默认）/ ask（询问）/ continue（跳过）
+                action = (self.settings_fn() or {}).get("notopen_action", "retry")
+                if action == "continue":
+                    self.log("章节未开放，按设置跳过: {}".format(kid))
+                    ti += 1
+                    continue
+                if action == "ask":
+                    # 询问一次，用户选择是否继续跳过后续未开放章节
+                    if not getattr(self.ctx, "notopen_ask_done", False):
+                        self.ctx.notopen_ask_done = True
+                        ans = self._ask_notopen(kid)
+                        self.ctx.notopen_skip = (ans == "continue")
+                    if getattr(self.ctx, "notopen_skip", False):
+                        self.log("章节未开放，按选择跳过: {}".format(kid))
+                        ti += 1
+                        continue
+                # retry：回滚一个索引重试（对齐 Java RollBackManager，3 次上限）
                 rollback_key = "{}-{}".format(task["id"], kid)
                 cnt = int(self.ctx.rollback_counts.get(rollback_key, 0)) + 1
                 self.ctx.rollback_counts[rollback_key] = cnt
@@ -710,6 +801,18 @@ class StudyEngine2:
             self._advance(log, idx + 1, len(ids), failed)
             ti += 1
         return not failed
+
+    def _ask_notopen(self, kid):
+        """遇到未开放章节时的询问。无人值守默认 continue（跳过），
+        避免刷课线程被弹窗卡死。"""
+        cb = getattr(self.ctx, "ask_notopen", None)
+        if cb:
+            try:
+                return cb(kid)
+            except Exception:
+                pass
+        self.log("未开放章节 {}：无人值守，自动跳过".format(kid))
+        return "continue"
 
     def _do_simple_job(self, net, course, job, log, kid):
         """文档/阅读/超链接上报。作业 workid 绝不调用。"""

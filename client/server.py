@@ -53,12 +53,20 @@ def _log(msg):
 
 
 ENGINE = engine_v2.StudyEngine2(STORE, log_fn=_log,
-                                on_event=lambda t, d: _log("event {} {}".format(t, d)))
+                                on_event=lambda t, d: _log("event {} {}".format(t, d)),
+                                settings_fn=lambda: SETTINGS.data)
 
 
 # ------------------------------------------------------------------ 设置
 
-DEFAULT_SETTINGS = {"keep_awake": True}
+DEFAULT_SETTINGS = {
+    "keep_awake": True,
+    "auto_sign": False,
+    "add_learning_count": False,
+    "learning_count_target": 100,
+    "notopen_action": "retry",
+    "notify_url": "",
+}
 ANSWER_MODES = ("off", "confirm", "auto_high", "auto_medium", "auto_any")
 AI_BASE_URL = "https://api.deepseek.com"
 AI_MODEL = "deepseek-chat"

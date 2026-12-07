@@ -31,6 +31,7 @@ FILES = [
     "client/server.py",
     "client/engine.py",
     "client/aes_pure.py",
+    "client/extras.py",
     "client/engine_v2.py",
     "client/quiz_service.py",
     "client/ai_answer.py",

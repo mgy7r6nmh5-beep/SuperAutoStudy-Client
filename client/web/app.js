@@ -605,6 +605,80 @@ function viewSettings(d) {
 
     <div class="panel" style="margin-top:var(--s4)">
       <div class="panel-head">
+        <span class="panel-title">刷课增强</span>
+        <span class="hint">刷课完成后自动执行</span>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">自动签到</div>
+          <div class="setting-desc">
+            每门课开刷前，自动完成<strong>正在进行中</strong>的普通签到。
+            手势签到、位置签到、拍照签到无法代签，会如实记录在日志里。
+          </div>
+        </div>
+        <div class="setting-input">
+          <label class="check-item" style="padding-left:0">
+            <input type="checkbox" id="set-auto-sign" ${s.auto_sign ? 'checked' : ''}>
+            <span class="check-title" style="font-size:var(--t-sm)">开刷前自动签到</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">章节学习次数</div>
+          <div class="setting-desc">
+            任务点刷完后，轮询访问每个章节把「学习次数」刷到目标值。
+            很多老师按学习次数算平时分（每访问一次章节计一次，需停留约 30 秒）。
+            <br><span style="color:var(--warn)">注意：每增加 1 次约需 30 秒，100 次约 50 分钟。</span>
+          </div>
+        </div>
+        <div class="setting-input">
+          <label class="check-item" style="padding-left:0">
+            <input type="checkbox" id="set-learn-count" ${s.add_learning_count ? 'checked' : ''}>
+            <span class="check-title" style="font-size:var(--t-sm)">刷学习次数</span>
+          </label>
+          <input class="field" id="set-learn-target" type="number" min="1" max="9999"
+                 value="${s.learning_count_target || 100}"
+                 style="width:110px;margin-left:8px" title="目标总次数">
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">遇到未开放章节</div>
+          <div class="setting-desc">
+            章节还没解锁时的处理方式。默认「回滚重试」：退回上一章再刷一遍，
+            连续 3 次仍不开放则标记失败。
+          </div>
+        </div>
+        <div class="setting-input">
+          <select class="field" id="set-notopen" style="width:170px">
+            <option value="retry" ${s.notopen_action === 'retry' ? 'selected' : ''}>回滚重试（默认）</option>
+            <option value="ask" ${s.notopen_action === 'ask' ? 'selected' : ''}>询问后跳过</option>
+            <option value="continue" ${s.notopen_action === 'continue' ? 'selected' : ''}>直接跳过</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">完成后通知</div>
+          <div class="setting-desc">
+            每门课刷完或出错时 POST 一条 JSON 到下面的地址（支持 Server酱 / 钉钉 / 企业微信 / Bark 等）。
+            留空则不通知。
+          </div>
+        </div>
+        <div class="setting-input">
+          <input class="field" id="set-notify-url" placeholder="https://..."
+                 value="${esc(s.notify_url || '')}" style="width:260px">
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:var(--s4)">
+      <div class="panel-head">
         <span class="panel-title">AI 作答（章节测验）</span>
         <span id="ai-status"></span>
       </div>
@@ -1650,6 +1724,11 @@ async function doRowReset() {
 function collectSettings() {
   return {
     keep_awake: !!($('#set-keep-awake') || {}).checked,
+    auto_sign: !!($('#set-auto-sign') || {}).checked,
+    add_learning_count: !!($('#set-learn-count') || {}).checked,
+    learning_count_target: parseInt(($('#set-learn-target') || {}).value || '100', 10) || 100,
+    notopen_action: ($('#set-notopen') || {}).value || 'retry',
+    notify_url: (($('#set-notify-url') || {}).value || '').trim(),
   };
 }
 
