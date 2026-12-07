@@ -193,9 +193,32 @@ def test_ai_config(cfg):
 
 # ------------------------------------------------------------------ 答题服务
 
+_NET_LOCK = threading.Lock()
+_NET_CACHE = {"client": None, "cookie": None}
+
+
 def _quiz_net():
+    """复用 NetClient 实例：courses() 有 5 分钟缓存，实例每次新建就永远不命中。
+    cookie 变化（重新登录）时重建。"""
     u = STORE.get_user()
-    return engine_v2.NetClient(u["cookies"], account=u.get("account"), store=STORE) if u and u.get("cookies") else None
+    if not u or not u.get("cookies"):
+        return None
+    ck = u["cookies"]
+    with _NET_LOCK:
+        c = _NET_CACHE["client"]
+        if c is None or _NET_CACHE["cookie"] != ck:
+            c = engine_v2.NetClient(ck, account=u.get("account"), store=STORE)
+            _NET_CACHE["client"] = c
+            _NET_CACHE["cookie"] = ck
+        return c
+
+
+def _new_net():
+    """并发用：共享 cookie 但独立实例，避免多线程共用一个 cookies dict。"""
+    u = STORE.get_user()
+    if not u or not u.get("cookies"):
+        return None
+    return engine_v2.NetClient(u["cookies"], account=u.get("account"), store=STORE)
 
 
 QUIZ = quiz_service.QuizService(STORE, _quiz_net(), load_ai_config, ai_endpoint)
@@ -487,14 +510,41 @@ class Handler(BaseHTTPRequestHandler):
                              engine.parse_course_point(page)["points"].items() if info["title"]}
                 except Exception:
                     texts = {}
-                for idx, kid in enumerate(kids):
-                    card_jobs, _not_open = net.cards(course, kid)
-                    for j in card_jobs:
-                        j = dict(j)
-                        j["chapter"] = texts.get(kid) or kid
-                        jobs.append(j)
-                data = {"jobs": jobs, "scannedChapters": len(kids),
-                        "totalChapters": len(kids), "fromCache": False}
+                # 跳过「无未完成任务点」的章节：chapter_page 已带 knowledgeJobCount，
+                # 为 0 说明这章已完成/无任务点，不必再拉 cards（对齐 Java decodeChapterPending）。
+                # 77 章的课能省掉绝大多数请求。
+                pend_map = {}
+                try:
+                    for kid, info in engine.parse_course_point(page)["points"].items():
+                        pend_map[kid] = info.get("job_count")
+                except Exception:
+                    pend_map = {}
+                todo = [k for k in kids if pend_map.get(k) != 0]
+                skipped = len(kids) - len(todo)
+
+                # 剩余章节并发拉（每线程独立 NetClient，共享 cookie）
+                def _fetch(kid):
+                    try:
+                        n = _new_net()
+                        if not n:
+                            return []
+                        cj, _no = n.cards(course, kid)
+                        out = []
+                        for j in cj:
+                            j = dict(j)
+                            j["chapter"] = texts.get(kid) or kid
+                            out.append(j)
+                        return out
+                    except Exception:
+                        return []
+                if todo:
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(max_workers=6) as ex:
+                        for part in ex.map(_fetch, todo):
+                            jobs.extend(part)
+                data = {"jobs": jobs, "scannedChapters": len(todo),
+                        "totalChapters": len(kids), "skippedChapters": skipped,
+                        "fromCache": False}
                 with _POINTS_LOCK:
                     _POINTS_CACHE[cid] = {"at": now, "data": data}
                 return self._json({"code": 200, "data": data})

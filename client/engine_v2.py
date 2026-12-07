@@ -24,6 +24,7 @@ import re
 import ssl
 import threading
 import time
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -121,6 +122,25 @@ class NetClient:
         # cookie 变更落库（对齐 Java saveFromResponse → updateWkUserCookies）
         self.account = account
         self.store = store
+        # keep-alive 连接池：每线程按 host 复用 HTTPSConnection。
+        # 每次 urlopen 都重新 TLS 握手是「课程列表 30 秒」的根因。
+        self._conns = {}
+        self._conn_lock = threading.Lock()
+
+    def _conn(self, host):
+        c = self._conns.get(host)
+        if c is None:
+            c = http.client.HTTPSConnection(host, timeout=self.timeout, context=self.ctx)
+            self._conns[host] = c
+        return c
+
+    def _drop(self, host):
+        c = self._conns.pop(host, None)
+        if c is not None:
+            try:
+                c.close()
+            except Exception:
+                pass
 
     def get(self, url, headers=None):
         return self._req(url, None, headers, "GET")
@@ -143,35 +163,38 @@ class NetClient:
                 body = data
             else:
                 body = str(data).encode()
-        req = urllib.request.Request(url, data=body, headers=hdr, method=method)
         # 风控退避期内不发任何请求（含 ananas/status、课程页、cards 页）
         _await_risk_clear(url.split("/")[-1][:40])
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.netloc
+        path = parsed.path + (("?" + parsed.query) if parsed.query else "")
         # 网络瞬时故障（超时/连接重置/DNS 抖动）重试 2 次；
-        # HTTPError(4xx/5xx) 是服务端明确响应，不重试，直接交给调用方处理。
+        # keep-alive 连接被服务端单方关闭时也要重连重试。
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
-                    text = smart_decode(r.read())
-                    self._cookies(r.headers.get_all("Set-Cookie") or [])
-                    # 202 + 验证码提示页 = 风控命中
-                    if r.status == 202 or "9010" in text[:2000]:
-                        _enter_risk_backoff()
-                        return r.status, text
-                    _clear_risk_backoff()
-                    return r.status, text
-            except urllib.error.HTTPError as e:
-                self._cookies(e.headers.get_all("Set-Cookie") or [])
-                etext = smart_decode(e.read())
-                if e.code == 202 or "9010" in etext[:2000]:
+                with self._conn_lock:
+                    conn = self._conn(host)
+                conn.request(method, path, body=body, headers=hdr)
+                r = conn.getresponse()
+                raw = r.read()
+                text = smart_decode(raw)
+                self._cookies([v for k, v in r.getheaders() if k.lower() == "set-cookie"])
+                if r.status == 202 or "9010" in text[:2000]:
                     _enter_risk_backoff()
-                return e.code, etext
+                    return r.status, text
+                _clear_risk_backoff()
+                return r.status, text
             except Exception as e:
                 # 只对连接类瞬时故障重试；超时（socket.timeout）重试会把
                 # 15s 超时放大成 45s，反而拖垮接口，所以不重试。
                 transient = isinstance(e, (ConnectionResetError, ConnectionAbortedError,
-                                          BrokenPipeError)) or "timed out" not in str(e).lower()
+                                          BrokenPipeError, http.client.RemoteDisconnected,
+                                          http.client.BadStatusLine)) or "timed out" not in str(e).lower()
                 if attempt < 2 and transient:
-                    time.sleep(0.4 * (attempt + 1))
+                    # 连接可能已被服务端关闭，丢掉后重连
+                    with self._conn_lock:
+                        self._drop(host)
+                    time.sleep(0.3 * (attempt + 1))
                     continue
                 return 0, "{}: {}".format(type(e).__name__, e)
 
