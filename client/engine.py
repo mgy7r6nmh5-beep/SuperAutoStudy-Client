@@ -45,7 +45,9 @@ REPORT_RETRY_DELAY = 2.0
 PENDING, PROCESSING, QUEUE, FINISHED, ABNORMAL, PAUSED = 0, 1, 2, 4, 5, 6
 STATUS_TEXT = {0: "待处理", 1: "进行中", 2: "队列中", 4: "已完成", 5: "异常", 6: "暂停"}
 
-SKIP_JOB_TYPES = {"workid"}
+# workid 是章节测验，Java SuperStarTaskServiceImpl 会调 prepareQuiz 抓题（不提交），
+# 不能在这里过滤，否则 engine_v2 的 quiz_prepare 分支永远不可达。
+SKIP_JOB_TYPES = set()
 
 
 # ------------------------------------------------------------------ 工具
@@ -259,7 +261,8 @@ class Store:
         """当前进行中的任务（供状态接口）。"""
         return self.query("""SELECT q.id,q.course_id,q.course_name,q.status,q.priority,
                     l.current_chapter_index,l.current_progress,l.current_job,l.status AS lstatus,
-                    l.video_position_seconds,l.video_position_job_id,l.start_time,l.end_time,
+                    l.failed_chapters,l.video_position_seconds,l.video_position_job_id,
+                    l.start_time,l.end_time,
                     l.error_message,l.remark
                  FROM th_wk_queue q LEFT JOIN th_wk_log l
                    ON l.id=(SELECT MAX(id) FROM th_wk_log WHERE login_account=q.login_account
@@ -623,7 +626,8 @@ class StudyEngine:
         if not rows:
             return None
         row = rows[0]
-        if self.store.execute("UPDATE th_wk_queue SET status=2 WHERE id=? AND status=0", (row["id"],)):
+        if self.store.execute("UPDATE th_wk_queue SET status=2 WHERE id=? AND status=0",
+                              (row["id"],)).rowcount > 0:
             return row
         return None
 
@@ -822,3 +826,63 @@ class StudyEngine:
                 pt = nxt
                 first = False
         return False
+
+
+def parse_course_folder(html):
+    """移植 Java Decode.decodeCourseFolder：ul.file-list > li[fileid]。"""
+    out = []
+    for m in re.finditer(r'<li[^>]*fileid=["\']([^"\']+)["\'][^>]*>(.*?)</li>',
+                         html or "", re.I | re.S):
+        fid = m.group(1)
+        rm = re.search(r'<input[^>]*class=["\'][^"\']*rename-input[^"\']*["\'][^>]*'
+                       r'value=["\']([^"\']*)["\']', m.group(2), re.I)
+        if not rm:
+            rm = re.search(r'<input[^>]*value=["\']([^"\']*)["\'][^>]*'
+                           r'class=["\'][^"\']*rename-input', m.group(2), re.I)
+        out.append({"id": fid, "rename": html_unescape(rm.group(1)) if rm else ""})
+    return out
+
+
+def parse_course_point(html):
+    """移植 Java Decode.decodeCoursePoint：章节 id → {title, job_count, locked}。"""
+    points = {}
+    has_locked = False
+    # 直接遍历所有 li，不依赖 chapter_unit 容器（兼容有无引号的 class）
+    for lm in re.finditer(r'<li[^>]*>(.*?)</li>', html or "", re.I | re.S):
+        seg = lm.group(1)
+        dm = re.search(r"""<div[^>]*id=['"]?(cur[0-9]{1,20})""", seg, re.I)
+        if not dm:
+            continue
+        kid = dm.group(1)
+        tm = re.search(r'<a[^>]*class=["\'][^"\']*clicktitle[^"\']*["\'][^>]*>(.*?)</a>',
+                       seg, re.I | re.S)
+        title = html_unescape(strip_tags(tm.group(1))) if tm else ""
+        job_count = 1
+        km = re.search(
+            r'<input[^>]*class=["\'][^"\']*knowledgeJobCount[^"\']*["\'][^>]*'
+            r'value=["\'](-?\d+)["\']', seg, re.I)
+        if not km:
+            km = re.search(
+                r'<input[^>]*value=["\'](-?\d+)["\'][^>]*class=["\'][^"\']*knowledgeJobCount',
+                seg, re.I)
+        locked = False
+        if km:
+            try:
+                job_count = int(km.group(1))
+            except ValueError:
+                job_count = 1
+        elif "解锁" in seg or "bntHoverTips" in seg:
+            locked = True
+            has_locked = True
+        points[kid] = {"id": kid, "title": title,
+                       "job_count": job_count, "locked": locked}
+    return {"points": points, "has_locked": has_locked}
+
+
+def html_unescape(s):
+    import html as _html
+    return _html.unescape(s or "")
+
+
+def strip_tags(s):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s or "")).strip()

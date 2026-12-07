@@ -36,6 +36,8 @@ LOG_PATH = os.path.join(BASE_DIR, "engine.log")
 import engine
 import engine_v2
 import quiz_service
+import migration
+import self_heal
 
 STORE = engine.Store(os.path.join(BASE_DIR, "data.db"))
 
@@ -193,10 +195,33 @@ def test_ai_config(cfg):
 
 def _quiz_net():
     u = STORE.get_user()
-    return engine_v2.NetClient(u["cookies"]) if u and u.get("cookies") else None
+    return engine_v2.NetClient(u["cookies"], account=u.get("account"), store=STORE) if u and u.get("cookies") else None
 
 
 QUIZ = quiz_service.QuizService(STORE, _quiz_net(), load_ai_config, ai_endpoint)
+
+# 启动自愈 + 定时复核
+HEALER = self_heal.SelfHealer(STORE, log=_log)
+try:
+    HEALER.recover()
+except Exception as _he_exc:
+    _log("自愈失败（不影响启动）: {}".format(_he_exc))
+
+def _heal_with_net():
+    HEALER._net_factory = _quiz_net
+    HEALER.start()
+threading.Thread(target=_heal_with_net, daemon=True, name="heal-init").start()
+
+# 旧数据迁移：放后台线程，避免临时启动 mysqld 阻塞服务启动
+def _bg_migrate():
+    try:
+        n = migration.migrate()
+        if n:
+            _log("旧数据迁移完成: {} 条".format(n))
+    except Exception as _mig_exc:
+        _log("数据迁移失败（不影响启动）: {}".format(_mig_exc))
+
+threading.Thread(target=_bg_migrate, daemon=True, name="migrate").start()
 
 
 def quiz_on_workid(course, job, account, job_info):
@@ -236,7 +261,7 @@ def update_public_state():
         if info:
             st["info"] = {k: info.get(k) for k in
                           ("tag", "latest", "has_update", "same_version",
-                           "published", "notes", "client_asset", "setup_asset")}
+                           "published", "notes", "client_asset", "setup_asset", "repo", "mirrors")}
         return st
 
 
@@ -317,7 +342,7 @@ def build_state():
         "settings": SETTINGS.data,
         "quizPending": QUIZ.pending_count(user["account"]) if user else 0,
         "keep_awake": dict(_KEEP_AWAKE, enabled=bool(SETTINGS.data.get("keep_awake"))),
-        "recentVideos": [], "update": update_public_state(),
+        "recentVideos": [{"course": x["course_name"], "status": "ok" if x["status"] == 4 else "err", "job": x.get("current_job") or ""} for x in STORE.query("SELECT course_name,status,current_job FROM th_wk_log ORDER BY id DESC LIMIT 5")], "update": update_public_state(),
     }
 
     for r in rows:
@@ -338,7 +363,7 @@ def build_state():
             "statusText": text, "tag": tag, "priority": r.get("priority") or 1,
             "progress": round(float(r.get("current_progress") or 0), 1),
             "currentJob": r.get("current_job"), "remark": r.get("remark"),
-            "error": errmsg, "chapter": r.get("current_chapter_index") or 0,
+            "error": errmsg, "chapter": r.get("current_chapter_index") or None,
             "failedChapterCount": len([x for x in (r.get("failed_chapters") or "").split(",") if x.strip()]),
             "resumeVideoSeconds": r.get("video_position_seconds"),
             "retryLimitReached": False,
@@ -457,9 +482,14 @@ class Handler(BaseHTTPRequestHandler):
                 page = net.chapter_page(course)
                 kids = list(dict.fromkeys(re.findall(r'id=["\']cur(\d{1,20})["\']', page)))
                 jobs = []
-                texts = {}
+                try:
+                    texts = {kid: info["title"] for kid, info in
+                             engine.parse_course_point(page)["points"].items() if info["title"]}
+                except Exception:
+                    texts = {}
                 for idx, kid in enumerate(kids):
-                    for j in net.cards(course, kid):
+                    card_jobs, _not_open = net.cards(course, kid)
+                    for j in card_jobs:
                         j = dict(j)
                         j["chapter"] = texts.get(kid) or kid
                         jobs.append(j)
@@ -470,6 +500,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"code": 200, "data": data})
             except Exception as e:
                 return self._json({"code": 500, "msg": str(e), "error": str(e)})
+
+        if p == "/api/where":
+            return self._json({"ok": True, "root": ROOT})
+
+        if p == "/api/quiz/count":
+            user = STORE.get_user()
+            return self._json({"ok": True, "code": 200,
+                               "count": QUIZ.pending_count(user["account"] if user else "")})
 
         if p == "/api/quiz/recent":
             user = STORE.get_user()
@@ -514,8 +552,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/queue/reset":
             n = 0
             for row in STORE.query("SELECT id,status FROM th_wk_queue"):
+                # 续刷/重试必须清零 retry_count，否则到上限的课
+                # 会被 _do_tick 的 retry_count < MAX 条件永远排除。
                 if row["status"] in (engine.PROCESSING, engine.QUEUE,
                                      engine.ABNORMAL, engine.PAUSED):
+                    STORE.execute("UPDATE th_wk_queue SET retry_count=0 WHERE id=?",
+                                  (row["id"],))
                     STORE.queue_set_status(row["id"], engine.PENDING)
                     n += 1
             return self._json({"ok": True, "messages": ["已重置 {} 个任务".format(n)]})
@@ -531,6 +573,13 @@ class Handler(BaseHTTPRequestHandler):
 
         if p == "/api/settings":
             return self._json({"ok": True, "settings": SETTINGS.save(body)})
+
+        if p == "/api/migrate":
+            try:
+                n = migration.migrate(force=True)
+                return self._json({"ok": True, "imported": n})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)})
 
         if p == "/api/ai-config":
             cfg = save_ai_config(body)
@@ -576,9 +625,10 @@ class Handler(BaseHTTPRequestHandler):
                 r = QUIZ.retry(qid)
             else:
                 r = QUIZ.score(qid)
-            r["code"] = 200 if r.get("ok") else 500
-            r["data"] = r
-            return self._json(r)
+            payload = dict(r)
+            payload["code"] = 200 if r.get("ok") else 500
+            payload["data"] = dict(payload)
+            return self._json(payload)
 
         m = re.match(r"^/api/course/(.+)$", p)
         if m:
@@ -602,19 +652,14 @@ class Handler(BaseHTTPRequestHandler):
         if not acc or not pwd:
             return self._json({"ok": False, "error": "账号密码不能为空"})
         try:
-            host_sp = r"C:\Users\15578\.workbuddy-ai\binaries\python\versions\3.13.12\Lib\site-packages"
-            if os.path.isdir(host_sp) and host_sp not in sys.path:
-                sys.path.append(host_sp)
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-            from cryptography.hazmat.primitives import padding
             import base64
-            # Java AESCipher 用 AES/CBC/NoPadding，key 和 iv 都是同一个 aesKey
+            import aes_pure
+            # 纯 Python AES-CBC/PKCS7，key=iv=aesKey，与 Java AESCipher 一致。
+            # 不依赖 cryptography，目标机开箱即用。
             key = b"u2oh6Vu^HWe4_AES"
             def aes(text):
-                pad = padding.PKCS7(128).padder()
-                data = pad.update(text.encode()) + pad.finalize()
-                c = Cipher(algorithms.AES(key), modes.CBC(key)).encryptor()
-                return base64.b64encode(c.update(data) + c.finalize()).decode()
+                return base64.b64encode(
+                    aes_pure.aes_cbc_pkcs7_encrypt(text, key)).decode()
             form = urllib.parse.urlencode({
                 "fid": "-1", "uname": aes(acc), "password": aes(pwd),
                 "refer": "https%3A%2F%2Fi.chaoxing.com", "t": "true",
@@ -674,7 +719,8 @@ def main():
             pass
     srv = ThreadingHTTPServer(("127.0.0.1", CLIENT_PORT), Handler)
     _log("服务已启动 127.0.0.1:{}（Python 单体，无 MySQL/Java）".format(CLIENT_PORT))
-    ENGINE.start()
+    # 打开程序只初始化，不自动开刷；由用户在界面点「启动引擎」开始。
+    # 避免一打开就跑 retry 到上限 / 课程名失效的任务反复报错。
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

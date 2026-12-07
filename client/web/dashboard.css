@@ -170,10 +170,42 @@
   .ring-wrap{justify-self:center}
 }
 
-/* ---------- 覆盖老样式，统一紧凑布局 ---------- */
-.view-inner{gap:16px}
+/* ---------- 覆盖老样式 + 紧凑布局（必须放最后，且在 @media 之后） ---------- */
+.app-shell{height:100vh; overflow:hidden}
+.main-area{min-height:0; overflow:hidden}
+.view{flex:1; min-height:0; overflow:auto; padding:20px 24px}
+.view-inner{gap:16px; max-width:1280px}
 .stats-row{margin-bottom:0}
 .hero{margin-bottom:0}
 .dash-panel .panel-body{padding:4px 18px 14px}
 .panel-head{padding-bottom:12px}
 .modal-box{max-height:88vh}
+
+/* 内容多时允许换行，不让 COURSE 名挤成一条线 */
+.hero-job{white-space:normal; max-width:none; line-height:1.5}
+.hero-metrics{gap:20px}
+.hero-metric .v{font-size:16px}
+
+/* 中等宽度提前切单列，避免两栏过窄 */
+@media(max-width:1240px){
+  .dash-grid{grid-template-columns:1fr}
+  .stats-row{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:1000px){
+  .view{padding:16px}
+  .hero{padding:20px}
+  .hero-course{font-size:17px}
+  .ring-wrap{width:110px; height:110px}
+  .ring{width:110px; height:110px}
+  .stat-num{font-size:19px}
+}
+
+/* 两栏面板等高，避免右侧空一大块 */
+.dash-grid{align-items:stretch}
+.dash-panel{display:flex; flex-direction:column}
+.dash-panel .panel-body{flex:1; min-height:0}
+
+/* 空状态 hero 更紧凑，不占整屏上半 */
+.hero.idle{padding:22px 28px; min-height:0}
+.hero.idle .hero-course{font-size:15px}
+.hero.idle .hero-job{margin-bottom:0}

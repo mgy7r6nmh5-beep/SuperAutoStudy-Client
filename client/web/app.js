@@ -103,10 +103,18 @@ function renderTopbar(d) {
   if (detail) {
     const eng = d.engine || {};
     const labels = {idle:'空闲', video:'播放中', chapter:'扫描章节', prepare:'准备中', error:'异常'};
-    detail.textContent = on
-      ? (labels[eng.phase] || eng.phase || '运行中') + (eng.detail ? ' · ' + eng.detail : '')
-      : '点下方按钮启动引擎';
+    const ph = labels[eng.phase] || eng.phase || '运行中';
+    // phase 和 detail 同值时不要重复显示（如「准备中 · 准备中」）
+    let txt = on ? (eng.detail && eng.detail !== ph ? ph + ' · ' + eng.detail : ph)
+                 : '点下方按钮启动引擎';
+    // 异常详情可能是一整条 EngineError，侧栏窄，截短并去掉技术前缀
+    txt = txt.replace(/EngineError:\s*/g, '').replace(/请求失败:\s*/g, '失败: ');
+    if (txt.length > 34) txt = txt.slice(0, 33) + '…';
+    detail.textContent = txt;
+    detail.title = txt;   // hover 看完整
   }
+  const ver = $('#brand-ver');
+  if (ver && d.update && d.update.current) ver.textContent = '本地版 · v' + d.update.current;
   const toggle = $('#btn-toggle-engine');
   if (toggle) toggle.textContent = on ? '暂停引擎' : '启动引擎';
 
@@ -310,12 +318,12 @@ function viewOverview(d) {
   // ---- 统计条
   const statsHtml = `
     <div class="stats-row">
+      <div class="stat-card"><div class="stat-icon pending">◷</div>
+        <div><div class="stat-num">${st.pending}</div><div class="stat-label">待处理</div></div></div>
       <div class="stat-card"><div class="stat-icon run">▶</div>
         <div><div class="stat-num">${st.running}</div><div class="stat-label">进行中</div></div></div>
       <div class="stat-card"><div class="stat-icon done">✓</div>
         <div><div class="stat-num">${st.done}</div><div class="stat-label">已完成</div></div></div>
-      <div class="stat-card"><div class="stat-icon pending">◷</div>
-        <div><div class="stat-num">${st.pending}</div><div class="stat-label">待处理</div></div></div>
       <div class="stat-card"><div class="stat-icon failed">!</div>
         <div><div class="stat-num">${st.failed}</div><div class="stat-label">异常</div></div></div>
     </div>`;
@@ -381,7 +389,7 @@ function courseRow(c) {
   const job = c.currentJob || (c.error ? c.error : (c.remark || ''));
   const resumeParts = [];
   if (c.tag !== 'ok' && !nearDone) {
-    if (c.chapter != null) resumeParts.push(`第 ${(c.chapter || 0) + 1} 章`);
+    if (c.chapter) resumeParts.push(`第 ${(c.chapter || 0) + 1} 章`);
     if (c.failedChapterCount) resumeParts.push(`失败 ${c.failedChapterCount} 章`);
     if (c.resumeVideoSeconds) resumeParts.push(`续播 ${fmtDur(c.resumeVideoSeconds)}`);
   }
@@ -396,7 +404,7 @@ function courseRow(c) {
       <div class="bar ${barCls}"><i style="width:${c.progress}%"></i></div>
       <span class="bar-pct">${c.progress.toFixed(1)}%</span>
     </div>
-    <div class="course-job" title="${esc(job)}${c.chapter != null ? ` · 章节索引 ${c.chapter}` : ''}">
+    <div class="course-job" title="${esc(job)}${c.chapter ? ` · 章节索引 ${c.chapter}` : ''}">
       ${esc(job || '—')}
     </div>
     <div class="course-ops">
@@ -667,7 +675,7 @@ function viewSettings(d) {
 // 刷课线程抓到章节测验就落一条待答题记录（status=1），抓崩了落 status=5。
 // 这里只负责「让人看一眼再交」—— 一次提交就定分，没有后悔药，
 // 所以界面上刻意没有「全部自动提交」这种东西。
-const QZ_TYPE_NAME = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', short: '简答' };
+const QZ_TYPE_NAME = { single: '单选', multiple: '多选', judge: '判断', blank: '填空', short: '简答' };
 
 async function ensureQuizLoaded() {
   loadQuizRecent();
@@ -1017,7 +1025,7 @@ async function doQuizRetry(pid) {
   const r = await api(`/api/quiz/${pid}/retry`, { method: 'POST' });
   if (btn) { btn.disabled = false; btn.textContent = '重新让 AI 作答'; }
   const ok = !!(r && (r.ok === true || (r.data && r.data.ok)));
-  const msg = (r && ((r.data && r.data.message) || r.msg || r.error)) || '未知错误';
+  const msg = (r && ((r.data && r.data.message) || r.msg || r.error)) || (ok ? '已重新作答' : '未知错误');
   toast(ok ? msg : '重试失败：' + msg, ok ? 'ok' : 'err');
   if (ok) {
     delete S.quiz.answers[pid];

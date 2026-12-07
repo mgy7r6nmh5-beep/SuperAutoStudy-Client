@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 
 # 引用 v1 里已验证正确的协议层和存储层
-from engine import (Store, UA, SEC_CH_UA, VIDEO_REFERER, BASE_MOOC1, BASE_MOOC2,
+from engine import (REPORT_MAX_RETRIES, Store, UA, SEC_CH_UA, VIDEO_REFERER, BASE_MOOC1, BASE_MOOC2,
                     get_enc, cookie_to_dict, cookie_header, now_ms,
                     parse_chapter_pending, parse_course_card, parse_rt_candidates,
                     STEP_SECONDS, MAX_ROUNDS, MAX_AUTO_RETRY, RISK_MIN_MS, RISK_MAX_MS,
@@ -41,15 +41,86 @@ class EngineError(Exception):
     pass
 
 
+# 风控退避状态（对齐 Java CourseUtil 的 static 字段）
+# Java: 首次 3 分钟，连续命中翻倍到 15 分钟上限；任意上报成功复位。
+_risk_backoff_ms = RISK_MIN_MS
+_risk_blocked_until = 0.0
+
+
+def smart_decode(raw):
+    """超星页面编码不统一：有的是 UTF-8，有的是 GBK。
+    用替换字符数量判定，避免 UTF-8 把 GBK 字节解成一堆 U+FFFD。"""
+    if not raw:
+        return ""
+    try:
+        u = raw.decode("utf-8")
+        # 严格 UTF-8 成功时，用「常见 GBK 乱码字符」判定：
+        # GBK 中文字节碰巧构成合法 UTF-8 时会解出大量罕见 CJK/控制字符。
+        suspicious = sum(1 for ch in u if 0x0400 <= ord(ch) <= 0x04FF
+                         or 0x0600 <= ord(ch) <= 0x06FF
+                         or ord(ch) < 0x20 and ch not in "\r\t\n")
+        if suspicious < max(3, len(u) * 0.01):
+            return u
+    except UnicodeDecodeError:
+        pass
+    for enc in ("gb18030", "gbk"):
+        try:
+            g = raw.decode(enc)
+            if g.count("\ufffd") <= 2:
+                return g
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", "replace")
+
+
+def _risk_is_blocked():
+    return time.time() * 1000 < _risk_blocked_until
+
+
+def _enter_risk_backoff(log=print):
+    """命中 9010：同一个惩罚窗口不重复翻倍。"""
+    global _risk_backoff_ms, _risk_blocked_until
+    now = time.time() * 1000
+    if now < _risk_blocked_until:
+        return
+    _risk_blocked_until = now + _risk_backoff_ms
+    log("命中超星风控，退避 {}s（连续命中会翻倍）".format(int(_risk_backoff_ms / 1000)))
+    _risk_backoff_ms = min(RISK_MAX_MS, _risk_backoff_ms * 2)
+
+
+def _clear_risk_backoff():
+    global _risk_backoff_ms, _risk_blocked_until
+    _risk_backoff_ms = RISK_MIN_MS
+    _risk_blocked_until = 0.0
+
+
+def _await_risk_clear(what, log=print):
+    """退避期内一条请求都不发（否则超星滚动续期风控窗口）。"""
+    deadline = time.time() * 1000 + RISK_WAIT_MAX_MS
+    announced = False
+    while _risk_is_blocked():
+        if time.time() * 1000 > deadline:
+            return False
+        wait = (_risk_blocked_until - time.time() * 1000) / 1000.0
+        if not announced:
+            log("风控退避期内暂停一切请求，等 {:.0f}s: {}".format(max(0, wait), what))
+            announced = True
+        time.sleep(min(max(0.5, wait), 5.0))
+    return True
+
+
 class NetClient:
     """带强制超时的 HTTP 客户端。任何请求都不会无限阻塞。"""
 
-    def __init__(self, cookies, timeout=15):
+    def __init__(self, cookies, timeout=15, account=None, store=None):
         self.ctx = ssl.create_default_context()
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
         self.cookies = cookie_to_dict(cookies) if isinstance(cookies, str) else dict(cookies)
         self.timeout = timeout
+        # cookie 变更落库（对齐 Java saveFromResponse → updateWkUserCookies）
+        self.account = account
+        self.store = store
 
     def get(self, url, headers=None):
         return self._req(url, None, headers, "GET")
@@ -73,24 +144,60 @@ class NetClient:
             else:
                 body = str(data).encode()
         req = urllib.request.Request(url, data=body, headers=hdr, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
-                text = r.read().decode("utf-8", "replace")
-                self._cookies(r.headers.get_all("Set-Cookie") or [])
-                return r.status, text
-        except urllib.error.HTTPError as e:
-            self._cookies(e.headers.get_all("Set-Cookie") or [])
-            return e.code, e.read().decode("utf-8", "replace")
-        except Exception as e:
-            return 0, "{}: {}".format(type(e).__name__, e)
+        # 风控退避期内不发任何请求（含 ananas/status、课程页、cards 页）
+        _await_risk_clear(url.split("/")[-1][:40])
+        # 网络瞬时故障（超时/连接重置/DNS 抖动）重试 2 次；
+        # HTTPError(4xx/5xx) 是服务端明确响应，不重试，直接交给调用方处理。
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
+                    text = smart_decode(r.read())
+                    self._cookies(r.headers.get_all("Set-Cookie") or [])
+                    # 202 + 验证码提示页 = 风控命中
+                    if r.status == 202 or "9010" in text[:2000]:
+                        _enter_risk_backoff()
+                        return r.status, text
+                    _clear_risk_backoff()
+                    return r.status, text
+            except urllib.error.HTTPError as e:
+                self._cookies(e.headers.get_all("Set-Cookie") or [])
+                etext = smart_decode(e.read())
+                if e.code == 202 or "9010" in etext[:2000]:
+                    _enter_risk_backoff()
+                return e.code, etext
+            except Exception as e:
+                # 只对连接类瞬时故障重试；超时（socket.timeout）重试会把
+                # 15s 超时放大成 45s，反而拖垮接口，所以不重试。
+                transient = isinstance(e, (ConnectionResetError, ConnectionAbortedError,
+                                          BrokenPipeError)) or "timed out" not in str(e).lower()
+                if attempt < 2 and transient:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+                return 0, "{}: {}".format(type(e).__name__, e)
 
     def _cookies(self, values):
+        changed = False
         for v in values:
             kv = v.split(";", 1)[0]
             if "=" in kv:
                 k, val = kv.split("=", 1)
-                if k.strip().lower() not in ("path", "domain", "expires", "max-age"):
-                    self.cookies[k.strip()] = val.strip()
+                k, val = k.strip(), val.strip()
+                if k.lower() not in ("path", "domain", "expires", "max-age"):
+                    if self.cookies.get(k) != val:
+                        self.cookies[k] = val
+                        changed = True
+        # Set-Cookie 真的变了才写库，避免每次请求都写一遍 SQLite
+        if changed and self.account and self.store:
+            try:
+                # 落库必须用 ", " 分隔的 Java 格式（cookie_to_dict 按此读回），
+                # 不能用 "; " 的 HTTP header 格式——那会让 cookie 被截断成只剩第一个。
+                cookie_str = ", ".join("{}={}".format(k, v)
+                                       for k, v in self.cookies.items() if v)
+                self.store.execute(
+                    "UPDATE th_wk_user SET cookies=? WHERE account=?",
+                    (cookie_str, self.account))
+            except Exception:
+                pass
 
     @property
     def uid(self):
@@ -100,16 +207,41 @@ class NetClient:
     def fid(self):
         return self.cookies.get("fid", "")
 
-    def courses(self):
+    def courses(self, refresh=False):
+        # 课程列表缓存 5 分钟（/api/points 和引擎都会调）
+        if not refresh and getattr(self, "_courses_cache", None):
+            cs, ts = self._courses_cache
+            if time.time() - ts < 300:
+                return cs
+        from engine import parse_course_list, parse_course_folder
+        hdr = {"Origin": BASE_MOOC2,
+               "Referer": BASE_MOOC2 + "/mooc2-ans/visit/interaction"}
         st, body = self.post(BASE_MOOC2 + "/mooc2-ans/visit/courselistdata",
                              {"courseType": "1", "courseFolderId": "0", "Query": "",
-                              "superstarClass": "0"},
-                             {"Origin": BASE_MOOC2,
-                              "Referer": BASE_MOOC2 + "/mooc2-ans/visit/interaction"})
+                              "superstarClass": "0"}, hdr)
         if st != 200:
             raise EngineError("课程列表请求失败: HTTP {}".format(st))
-        from engine import parse_course_list
-        return parse_course_list(body)
+        cs = parse_course_list(body)
+        # Java CourseUtil 还遍历 visit/interaction 里的课程文件夹
+        try:
+            ist, inter = self.get(BASE_MOOC2 + "/mooc2-ans/visit/interaction", hdr)
+            if ist == 200:
+                seen = {c.get("courseId") for c in cs}
+                for folder in parse_course_folder(inter):
+                    fst, fbody = self.post(
+                        BASE_MOOC2 + "/mooc2-ans/visit/courselistdata",
+                        {"courseType": "1", "courseFolderId": folder["id"],
+                         "Query": "", "superstarClass": "0"}, hdr)
+                    if fst != 200:
+                        continue
+                    for c in parse_course_list(fbody):
+                        if c.get("courseId") not in seen:
+                            seen.add(c.get("courseId"))
+                            cs.append(c)
+        except Exception:
+            pass
+        self._courses_cache = (cs, time.time())
+        return cs
 
     def chapter_page(self, course):
         url = (BASE_MOOC2 + "/mooc2-ans/mycourse/studentcourse?courseid={}&clazzid={}&cpi={}&ut=s"
@@ -120,8 +252,13 @@ class NetClient:
         return body
 
     def cards(self, course, kid):
-        """三个 num 都试，直到拿到 mArg。"""
+        """三个 num 都试，直到拿到 mArg。返回 (jobs, not_open)。
+
+        not_open 对齐 Java Decode.decodeCourseCard：HTML 含「章节未开放」时
+        表示这一章还没解锁，调用方要回滚索引而不是当「无任务点」跳过。
+        """
         out = []
+        not_open = False
         for num in ("0", "1", "2"):
             url = (BASE_MOOC1 + "/mooc-ans/knowledge/cards?clazzid={}&courseid={}&knowledgeid={}"
                    "&num={}&ut=s&cpi={}&v=20160407-3&mooc2=1"
@@ -130,11 +267,14 @@ class NetClient:
             st, body = self.get(url, {"Referer": BASE_MOOC2 + "/"})
             if st != 200:
                 continue
+            if "章节未开放" in body or "not-open-tip" in body:
+                not_open = True
+                break
             jobs = parse_course_card(body, include_passed=False)
             out.extend(jobs)
             if "mArg" in body:
                 break
-        return out
+        return out, not_open
 
     def video_status(self, object_id):
         url = BASE_MOOC1 + "/ananas/status/{}?k={}&flag=normal".format(object_id, self.fid)
@@ -214,6 +354,7 @@ class EngineContext:
 
     def __init__(self):
         self.current_qid = None
+        self.force_qid = None   # 切课指定的目标课，_do_tick 优先认领
         self.cancel = threading.Event()
         self.risk_until = 0.0
         self.risk_ms = RISK_MIN_MS
@@ -221,6 +362,7 @@ class EngineContext:
         self.last_report_ts = 0.0
         self.task_start_ts = 0.0
         self.chapter_total = 0
+        self.rollback_counts = {}   # 章节未开放回滚次数（key: taskId-chapterId）
         self.phase = "idle"
         self.detail = ""
         self.position = 0
@@ -281,21 +423,29 @@ class StudyEngine2:
         row = self.store.one("SELECT * FROM th_wk_queue WHERE id=?", (qid,))
         if not row:
             return False
+        # 立即重置目标课重试计数并设为强制目标，不排队等命令
+        # （排队要等当前任务扫完章节/播完视频，用户点了半天没反应）
+        self.store.execute(
+            "UPDATE th_wk_queue SET priority=0, retry_count=0 WHERE id=?", (qid,))
+        self.store.queue_set_status(qid, PENDING)
+        self.ctx.force_qid = qid
         self.ctx.cancel.set()
-        self.cmd_q.put(("switch", qid))
-        self.log("切课 → {}".format(row.get("course_name")))
+        self.ctx.current_qid = None
+        self.log("切课 → {}（立即切换）".format(row.get("course_name")))
         return True
 
     def snapshot(self):
         c = self.ctx
         return {"phase": c.phase, "detail": c.detail, "course": c.course,
                 "position": c.position, "duration": c.duration, "round": c.round,
-                "risk_until": c.risk_until, "current_qid": c.current_qid,
+                "risk_until": max(c.risk_until, _risk_blocked_until),
+                "current_qid": c.current_qid,
                 "last_report_ts": c.last_report_ts, "task_start_ts": c.task_start_ts}
 
     # ---- 主循环
 
     def _loop(self):
+        consecutive_fail = 0
         while self.running:
             try:
                 cmd, arg = self.cmd_q.get(timeout=2.0)
@@ -309,11 +459,28 @@ class StudyEngine2:
                     self._do_switch(arg)
                 elif cmd == "tick":
                     self._do_tick()
+                # 成功执行一次就清零连续失败
+                consecutive_fail = 0
             except Exception as e:
+                consecutive_fail += 1
                 self.ctx.phase = "error"
                 self.ctx.detail = "{}: {}".format(type(e).__name__, e)
-                self.log("引擎异常[{}]: {}".format(cmd, self.ctx.detail))
-                time.sleep(1)
+                self.log("引擎异常[{}] 连续{}次: {}".format(
+                    cmd, consecutive_fail, self.ctx.detail))
+                # 指数退避，上限 60 秒：避免瞬时故障刷屏，也避免把线程卡死
+                backoff = min(60, 2 ** min(consecutive_fail, 6))
+                time.sleep(backoff)
+                # 连续失败太多时把当前任务退回队列，防止死循环卡一个任务
+                if consecutive_fail >= 5:
+                    qid = self.ctx.current_qid
+                    if qid:
+                        try:
+                            self.store.queue_set_status(qid, PENDING, retry_delta=1)
+                            self.log("连续失败熔断，任务退回队列: {}".format(qid))
+                        except Exception:
+                            pass
+                        self.ctx.current_qid = None
+                    consecutive_fail = 0
 
     def _do_switch(self, qid):
         self.ctx.cancel.clear()
@@ -323,15 +490,44 @@ class StudyEngine2:
         # 当前任务回待处理（保留断点）
         if self.ctx.current_qid and self.ctx.current_qid != qid:
             self.store.queue_set_status(self.ctx.current_qid, PENDING)
-        # 目标课提到队首
-        self.store.execute("UPDATE th_wk_queue SET priority=0 WHERE id=?", (qid,))
+        # 目标课提到队首 + 重置重试计数（否则到 MAX_AUTO_RETRY 上限的课
+        # 会被 _do_tick 的 retry_count < MAX 条件排除，切了课永远不刷）
+        self.store.execute(
+            "UPDATE th_wk_queue SET priority=0, retry_count=0 WHERE id=?", (qid,))
         self.store.queue_set_status(qid, PENDING)
         self.ctx.current_qid = None
-        self.log("切课就绪")
+        self.log("切课就绪: {}".format(row.get("course_name")))
+        # 立即认领目标课，不等下一轮 tick（切课要马上有反应）
+        task = self.store.one("SELECT * FROM th_wk_queue WHERE id=?", (qid,))
+        if task:
+            self.ctx.current_qid = qid
+            self.ctx.cancel.clear()
+            try:
+                self._run_task(task)
+            except Exception as e:
+                self.log("切课后执行失败: {}".format(e))
+                self.store.queue_set_status(qid, PENDING)
 
     def _do_tick(self):
         if self.ctx.current_qid:
             return
+        # 切课指定的目标课优先认领
+        force = getattr(self.ctx, "force_qid", None)
+        if force:
+            task = self.store.one("SELECT * FROM th_wk_queue WHERE id=?", (force,))
+            self.ctx.force_qid = None
+            if task:
+                self.ctx.current_qid = task["id"]
+                self.ctx.cancel.clear()
+                try:
+                    self._run_task(task)
+                except Exception as e:
+                    self.log("切课执行失败: {}".format(e))
+                    self.store.queue_set_status(task["id"], PENDING)
+                finally:
+                    # 和普通分支一样必须清空，否则引擎永久认领不到新任务
+                    self.ctx.current_qid = None
+                return
         rows = self.store.query(
             "SELECT * FROM th_wk_queue WHERE status IN (0,2) AND retry_count < {} "
             "ORDER BY priority ASC, creat_time ASC LIMIT 1".format(MAX_AUTO_RETRY))
@@ -370,7 +566,7 @@ class StudyEngine2:
         if not user or not user.get("cookies"):
             raise EngineError("账号 {} 没有有效 Cookie（请先登录）".format(acc))
         self.store.queue_set_status(task["id"], PROCESSING)
-        net = NetClient(user["cookies"])
+        net = NetClient(user["cookies"], account=user.get("account"), store=self.store)
 
         courses = net.courses()
         course = next((c for c in courses if c["courseId"] == task["course_id"]), None)
@@ -381,8 +577,10 @@ class StudyEngine2:
         self.ctx.detail = "扫描章节"
         ok = self._scan_and_study(net, course, task)
         if self.ctx.cancel.is_set():
-            # 被切课打断：任务已在 _do_switch 里回 PENDING，这里不要再判失败/加重试
-            self.log("任务被切课中断，保留断点")
+            # 被切课打断：必须立即回 PENDING。
+            # _do_switch 的回退分支在正常流程里不可达（_do_tick finally 已清空 current_qid）
+            self.store.queue_set_status(task["id"], PENDING)
+            self.log("任务被切课中断，已回队列")
             return
         self._finish(task, ok, None if ok else "未刷完")
 
@@ -414,7 +612,11 @@ class StudyEngine2:
         else:
             todo = list(range(start, len(ids)))
 
-        for idx in todo:
+        # 用 while + 独立游标：for 循环里改 idx 不会回退，
+        # 「章节未开放回滚」用 for 是无效的（会静默跳过未开放章节）。
+        ti = 0
+        while ti < len(todo):
+            idx = todo[ti]
             if self.ctx.cancel.is_set():
                 self.log("任务被取消")
                 return False
@@ -422,9 +624,24 @@ class StudyEngine2:
             self.ctx.phase = "chapter"
             self.ctx.detail = "章节 {}/{} ({})".format(idx + 1, len(ids), kid)
             self.log(self.ctx.detail)
-            jobs = net.cards(course, kid)
+            jobs, not_open = net.cards(course, kid)
+            if not_open:
+                # 章节未开放：回滚一个索引重试（对齐 Java RollBackManager，3 次上限）
+                rollback_key = "{}-{}".format(task["id"], kid)
+                cnt = int(self.ctx.rollback_counts.get(rollback_key, 0)) + 1
+                self.ctx.rollback_counts[rollback_key] = cnt
+                if cnt > 3:
+                    self.log("章节未开放（已达回滚上限）: {}".format(kid))
+                    failed.add(kid)
+                    ti += 1
+                else:
+                    # 真正回退游标（for 循环里改 idx 无效）
+                    ti = max(0, ti - 1)
+                    self.log("章节未开放，回滚重试 {}/3: {}".format(cnt, kid))
+                continue
             if not jobs and kid not in failed:
                 self._advance(log, idx + 1, len(ids), failed)
+                ti += 1
                 continue
             chapter_ok = True
             for job in jobs:
@@ -454,6 +671,7 @@ class StudyEngine2:
             else:
                 failed.add(kid)
             self._advance(log, idx + 1, len(ids), failed)
+            ti += 1
         return not failed
 
     def _do_simple_job(self, net, course, job, log, kid):
@@ -462,7 +680,11 @@ class StudyEngine2:
         if typ == "workid":
             self.log("[BLOCK] 作业不碰: {}".format(job.get("name")))
             return False
-        r = net.report_job_point(course, job, kid, typ)
+        # Java CourseUtil 从 otherInfo 的 nodeId_XXX- 提取 knowledgeid，
+        # 而不是直接用章节 id（curXXX）——两者不一致会导致上报被拒。
+        m = re.search(r"nodeId_(.*?)-", job.get("otherInfo") or "")
+        real_kid = m.group(1) if m else kid
+        r = net.report_job_point(course, job, real_kid, typ)
         ok = r.get("ok", False)
         self.log("{}上报[{}]: {} {}".format(typ, r.get("status"),
                                           job.get("name", ""), "" if ok else r.get("msg", "")))
@@ -501,10 +723,27 @@ class StudyEngine2:
             if self.ctx.cancel.is_set():
                 return False
             self.ctx.round = rnd + 1
+            # Java CourseUtil.videoProgressLog：每遍第一条以 isdrag=3(从头)/2(续播)
+            # 发起起播报，之后 0，最后 4。缺了起播报协议不完整。
+            start_isdrag = "3" if pt <= 0 else "2"
+            try:
+                net.report(course, job, info.get("dtoken", ""), pt, start_isdrag, "")
+                self.log("起播报: {} @ {}s (isdrag={})".format(
+                    job.get("name"), pt, start_isdrag))
+            except Exception as e:
+                self.log("起播报失败: {}".format(e))
             while pt < dur and not self.ctx.cancel.is_set():
                 nxt = min(pt + step, dur)
                 isdrag = "4" if nxt >= dur else "0"
                 self._wait_slot(step)
+                # Java CourseUtil：连续 6 次占位页就判本轮失败并退避，
+                # 否则 404/202 会无限重试卡死 worker。
+                report_fail = int(getattr(self.ctx, "report_fail", 0))
+                if report_fail >= REPORT_MAX_RETRIES:
+                    self.log("上报连续失败 {} 次，暂停本轮并退避".format(report_fail))
+                    _enter_risk_backoff(self.log)
+                    self.ctx.report_fail = 0
+                    return False
                 result = None
                 for rt in rts:
                     result = net.report(course, job, info.get("dtoken", ""), nxt, isdrag, rt)
@@ -518,10 +757,13 @@ class StudyEngine2:
                     self.on_event("video_done", job.get("name"))
                     return True
                 if not result or not result["ok"]:
-                    self.log("上报失败: HTTP {} @ {}s".format(
-                        result["status"] if result else 0, nxt))
+                    self.ctx.report_fail = report_fail + 1
+                    self.log("上报失败: HTTP {} @ {}s (连续 {}/{})".format(
+                        result["status"] if result else 0, nxt,
+                        self.ctx.report_fail, REPORT_MAX_RETRIES))
                     time.sleep(3)
                     continue
+                self.ctx.report_fail = 0
                 # 当前章节未完成，进度算到「上一章 + 本章视频比例」；
                 # 重刷失败章节时 current_chapter_index 是虚高值，不能直接当完成数
                 total_chapters = max(1, int(self.ctx.chapter_total or 10))

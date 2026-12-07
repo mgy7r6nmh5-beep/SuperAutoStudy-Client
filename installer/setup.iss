@@ -61,7 +61,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; packager's absolute basedir/datadir, and mysqld launched with it reads a
 ; datadir that only exists on the build machine. client/server.py rewrites
 ; my.ini from the real install root on every start (Services.ensure_my_ini).
-Source: "SuperAutoStudy\*"; Excludes: "client\data.db,client\data.db-wal,client\data.db-shm,client\data.db.bak,client\settings.json,my.ini,diag-report.txt,*__pycache__*,*.pyc,app\live.log,app\app.log,app\boot.log,app\ai-config.json,app\ai-config.json.bak,app\quiz-dump\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "SuperAutoStudy\*"; Excludes: "client\data.db,client\data.db-wal,client\data.db-shm,client\data.db.bak,client\ai-config.json,client\engine.log,client\settings.json,my.ini,diag-report.txt,*__pycache__*,*.pyc,app\live.log,app\app.log,app\boot.log,app\ai-config.json,app\ai-config.json.bak,app\quiz-dump\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"

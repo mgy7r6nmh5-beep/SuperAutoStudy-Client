@@ -17,12 +17,25 @@ import urllib.parse
 import urllib.request
 
 import engine
+try:
+    import ai_answer
+    _AI_OK = True
+except Exception:
+    ai_answer = None
+    _AI_OK = False
+try:
+    import font_decoder
+    _FONT_DECODER_OK = True
+except Exception as _fd_err:
+    font_decoder = None
+    _FONT_DECODER_OK = False
 from engine import Store, BASE_MOOC1, BASE_MOOC2, now_ms
 
 STATUS_PENDING, STATUS_SUBMITTED, STATUS_FAILED, STATUS_SKIPPED, STATUS_BROKEN = 1, 2, 3, 4, 5
 
 # 题型码 → 名称（对齐 Java QuestionTypeConstant）
-TYPE_NAMES = {1: "single", 2: "multiple", 3: "judge", 4: "blank", 5: "short"}
+# 对齐 Java QuestionTypeConstant：0单选 1多选 2填空 3判断 4简答
+TYPE_NAMES = {0: "single", 1: "multiple", 2: "fill", 3: "judge", 4: "short"}
 QZ_TYPE_NAME = {"single": "单选题", "multiple": "多选题", "judge": "判断题",
                 "blank": "填空题", "short": "简答题"}
 
@@ -106,6 +119,9 @@ class QuizService:
 
     def prepare(self, course, job, account, job_info=None):
         """抓一份章节测验并落库（status=1 待人工确认）。workid 由调用方保证是测验不是作业。"""
+        if not self._claim(account, job.get("jobId", "")):
+            self._log("[quiz] 已抓过，跳过: {}".format(job.get("name")))
+            return -1
         ji = job_info or {}
         other = job.get("otherInfo") or ""
         knowledge_id = ji.get("knowledgeid") or ""
@@ -151,17 +167,56 @@ class QuizService:
         # AI 建议（默认不自动提交，全部人工确认）
         ai = self._ai_suggest(paper)
         paper["ai"] = ai
-        return self._save_raw(account, course, job, paper, STATUS_PENDING, "")
+        if ai.get("error") == "答题策略已关闭":
+            self._log("[quiz] 答题功能已关闭，跳过")
+            return -1
+        if paper.get("already_submitted"):
+            return -1
+        if not paper.get("questions"):
+            return self._save_raw(account, course, job, paper, STATUS_BROKEN,
+                                  "没解析出题目（可能不是题目页）")
+        qid = self._save_raw(account, course, job, paper, STATUS_PENDING, "")
+        self._maybe_auto_submit(paper, qid)
+        manual = ai.get("manual") or 0
+        if manual:
+            self.store.execute("UPDATE th_wk_quiz SET error_message=? WHERE id=?",
+                               ("{} 题 AI 没把握，需人工".format(manual), qid))
+        return qid
+
+    def _log(self, msg):
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
 
     def _parse_paper(self, body, page_url):
-        """用正则解析试卷 HTML。"""
+        """用正则解析试卷 HTML。有字体混淆时先解码。"""
         paper = {"questions": [], "form": {}, "submit_action": "",
                  "page_url": page_url, "already_submitted": False,
-                 "title": "", "ai": {}}
+                 "title": "", "ai": {}, "font_decoded": False}
+
+        # 超星字体反爬：页面有 #cxSecretStyle 时解出码点映射，
+        # 之后题干和选项都过一遍 decoder；没混淆就原样。
+        decoder = None
+        if _FONT_DECODER_OK and "cxSecretStyle" in body:
+            try:
+                decoder = font_decoder.FontDecoder(body)
+                paper["font_decoded"] = True
+            except Exception as e:
+                # 解码器坏了不能让整份卷子抓不到
+                self._log("[quiz] 字体解码初始化失败，按原文解析: {}".format(e))
+        def dec(t):
+            return decoder.decode(t) if decoder else t
         m = re.search(r"<form[^>]*action=[\"']([^\"']+)[\"'][^>]*>", body, re.I)
         if m:
             paper["submit_action"] = html.unescape(m.group(1))
-        form_seg = body[m.start():m.end()] if m else body
+        # Java Decode 遍历整个 form 里的 input（19 个隐藏字段），
+        # 少一个服务端就拒 —— 之前只截 <form ...> 起始标签，字段恒为空。
+        form_seg = body[m.start():] if m else body
+        if m:
+            fe = re.search(r"</form>", form_seg, re.I)
+            if fe:
+                form_seg = form_seg[:fe.end()]
         # 隐藏字段
         for im in re.finditer(r'<input[^>]*name=["\']([^"\']+)["\'][^>]*>', form_seg, re.I):
             name = im.group(1)
@@ -174,70 +229,90 @@ class QuizService:
                               body, re.I | re.S):
             qid, seg = qm.group(1), qm.group(2)
             tm = re.search(r'<div[^>]*class=["\'][^"\']*TiMu[^"\']*["\'][^>]*data=["\'](\d+)["\']', seg, re.I)
-            code = int(tm.group(1)) if tm else 1
+            code = int(tm.group(1)) if tm else 0
+            # Java Decode 以页面 input[name=answertype{id}] 为准
+            atm = re.search(
+                r'<input[^>]*name=["\']answertype' + re.escape(qid) +
+                r'["\'][^>]*value=["\'](-?\d+)["\']', seg, re.I)
+            if not atm:
+                atm = re.search(
+                    r'<input[^>]*value=["\'](-?\d+)["\'][^>]*'
+                    r'name=["\']answertype' + re.escape(qid) + r'["\']', seg, re.I)
+            if atm:
+                code = int(atm.group(1))
             typ = TYPE_NAMES.get(code, "single")
             title_m = re.search(r'<div[^>]*class=["\'][^"\']*Zy_TItle[^"\']*["\'][^>]*>(.*?)</div>\s*</div>', seg, re.I | re.S)
             title = strip_tags(title_m.group(1)) if title_m else ""
-            title = strip_type_tag(title)
+            title = strip_type_tag(dec(title))
             opts = []
             for om in re.finditer(r'<ul[^>]*class=["\'][^"\']*Zy_ulTop[^"\']*["\'][^>]*>(.*?)</ul>', seg, re.I | re.S):
                 for lm in re.finditer(r'<li[^>]*>(.*?)</li>', om.group(1), re.I | re.S):
                     pm = re.search(r'<p[^>]*>(.*?)</p>', lm.group(1), re.I | re.S)
-                    txt = strip_tags(pm.group(1)) if pm else strip_tags(lm.group(1))
+                    txt = dec(strip_tags(pm.group(1)) if pm else strip_tags(lm.group(1)))
                     if txt:
-                        opts.append(txt)
-            paper["questions"].append({
+                        # Java Decode：选项带字母前缀，AI 校验依赖它
+                        letter = chr(ord("A") + len(opts))
+                        opts.append("{}. {}".format(letter, txt))
+            paper["_page_html"] = body   # 保存抓题页，submit 要从中提取 answerwqbid
+        paper["questions"].append({
                 "id": qid, "type": typ, "answer_type": code,
                 "title": title, "options": opts,
                 "suggestion": "", "answer": "", "manual": False,
-                "confidence": "",
+                "confidence": "", "reason": "",
             })
         tm = re.search(r'<title>([^<]+)</title>', body, re.I)
-        paper["title"] = strip_tags(tm.group(1)) if tm else ""
+        paper["title"] = dec(strip_tags(tm.group(1)) if tm else "")
         return paper
 
     def _ai_suggest(self, paper):
-        """调 AI 给每题出建议——直接用项目已有的 ai-config.json 配置。
-        失败不阻塞，用户仍可在答题页手动填。"""
-        if not self.ai_config_fn:
-            return {"has_key": False, "error": "没有 AI 配置读取器"}
-        cfg = self.ai_config_fn()
+        """完整移植 Java AiAnswerService.fill。"""
+        if not _AI_OK:
+            return {"has_key": False, "error": "AI 模块未加载"}
+        cfg = self.ai_config_fn() if self.ai_config_fn else {}
         if not cfg.get("api_key"):
             return {"has_key": False, "error": "没填 API Key"}
         mode = cfg.get("answer_mode", "confirm")
         if mode == "off":
             return {"has_key": True, "error": "答题策略已关闭", "mode": mode}
-        endpoint = (self.ai_endpoint_fn(cfg) if self.ai_endpoint_fn else
-                    (cfg.get("base_url", "").rstrip("/") + "/v1/chat/completions"))
-        out = {"has_key": True, "model": cfg.get("model", ""),
-               "mode": mode, "done": 0, "error": ""}
-        for q in paper.get("questions", []):
-            opts = "\n".join(q.get("options") or [])
-            prompt = ("你是超星章节测验助手。只输出答案，不要解释。\n"
-                      "题型：{}\n题目：{}\n选项：{}\n答案：".format(
-                          QZ_TYPE_NAME.get(q.get("type"), ""), q.get("title", ""), opts))
-            body = json.dumps({
-                "model": cfg.get("model", ""),
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 80, "temperature": 0, "stream": False,
-            }).encode("utf-8")
-            req = urllib.request.Request(endpoint, data=body, method="POST", headers={
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Bearer " + cfg["api_key"],
-            })
-            try:
-                with urllib.request.urlopen(req, timeout=min(60, cfg.get("timeout_sec", 60))) as r:
-                    j = json.loads(r.read().decode("utf-8"))
-                ans = j["choices"][0]["message"]["content"].strip()
-                q["suggestion"] = ans
-                q["manual"] = False
-                out["done"] += 1
-            except Exception as e:
-                q["manual"] = True
-                out["error"] = str(e)[:100]
-        # answer_mode=auto_* 且全部有答案时，由调用方决定是否自动提交；
-        # 默认 confirm 全部人工确认，保持"手动控制"
-        return out
+        ai_answer.fill(paper.get("questions", []), paper.get("title", ""),
+                       cfg, self.ai_endpoint_fn, log=self._log)
+        manual = sum(1 for q in paper.get("questions", []) if q.get("manual"))
+        return {"has_key": True, "model": cfg.get("model", ""), "mode": mode,
+                "done": len(paper.get("questions", [])) - manual,
+                "manual": manual, "error": ""}
+
+    def _claim(self, account, job_id):
+        """同一账号同一 job 已有待处理记录就跳过。"""
+        row = self.store.one(
+            "SELECT id,status FROM th_wk_quiz WHERE account=? AND job_id=? "
+            "ORDER BY id DESC LIMIT 1", (account, job_id))
+        if not row:
+            return True
+        return row["status"] not in (STATUS_PENDING, STATUS_BROKEN)
+
+    def _maybe_auto_submit(self, paper, qid):
+        """auto_* 且全卷过校验达置信度门槛 → 自动提交。"""
+        cfg = self.ai_config_fn() if self.ai_config_fn else {}
+        mode = cfg.get("answer_mode", "confirm")
+        if not ai_answer or not ai_answer.is_auto(mode):
+            return False
+        if any(q.get("manual") for q in paper.get("questions", [])):
+            return False
+        if not ai_answer.confident_enough(paper.get("questions", []),
+                                          ai_answer.min_confidence_rank(mode)):
+            return False
+        answers = {str(q["id"]): q.get("answer") for q in paper.get("questions", [])}
+        try:
+            r = self.submit(qid, answers)
+        except Exception as e:
+            self._log("[quiz] 自动提交异常: {}".format(e))
+            r = {"ok": False}
+        if r.get("ok"):
+            self._log("[quiz] 自动提交成功（策略 {}）".format(mode))
+            return True
+        self.store.execute("UPDATE th_wk_quiz SET error_message=? WHERE id=?",
+                           ("AI 自动提交被服务端拒绝，请人工确认后重试", qid))
+        return False
 
     def _save_raw(self, account, course, job, paper, status, note):
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -273,7 +348,14 @@ class QuizService:
             if not ans:
                 return {"ok": False, "error": "第 {} 题没有答案".format(q["id"])}
             form["answer" + q["id"]] = str(ans)
-            form["answertype" + q["id"]] = str(q.get("answer_type", 1))
+            form["answertype" + q["id"]] = str(q.get("answer_type", 0))
+        # Java Decode/CourseUtil：提交必须带 answerwqbid
+        _page = paper.get("_page_html", "")
+        wq = re.search(r'name=["\']answerwqbid["\'][^>]*value=["\']([^"\']*)["\']', _page, re.I)
+        if not wq:
+            wq = re.search(r'value=["\']([^"\']*)["\'][^>]*name=["\']answerwqbid["\']', _page, re.I)
+        if wq:
+            form["answerwqbid"] = html.unescape(wq.group(1))
         st, body = self.net.post(url, form, {
             "Host": "mooc1.chaoxing.com",
             "X-Requested-With": "XMLHttpRequest",
@@ -298,11 +380,24 @@ class QuizService:
         return {"ok": True}
 
     def retry(self, qid):
+        """重试：重置 + 重新问 AI。"""
         row = self.store.one("SELECT * FROM th_wk_quiz WHERE id=?", (qid,))
         if not row:
             return {"ok": False, "error": "记录不存在"}
-        self.store.execute("UPDATE th_wk_quiz SET status=?,error_message=NULL WHERE id=?",
-                           (STATUS_PENDING, qid))
+        paper = json.loads(row["paper_json"] or "{}")
+        cfg = self.ai_config_fn() if self.ai_config_fn else {}
+        if ai_answer and cfg.get("api_key") and cfg.get("answer_mode") != "off":
+            for q in paper.get("questions", []):
+                q["manual"] = False
+                q["note"] = ""
+                q["answer"] = ""
+            ai_answer.fill(paper.get("questions", []), paper.get("title", ""),
+                           cfg, self.ai_endpoint_fn, log=self._log)
+            paper["ai"] = {"has_key": True, "mode": cfg.get("answer_mode")}
+        self.store.execute(
+            "UPDATE th_wk_quiz SET status=?,error_message=NULL,paper_json=? WHERE id=?",
+            (STATUS_PENDING, json.dumps(paper, ensure_ascii=False), qid))
+        self._maybe_auto_submit(paper, qid)
         return {"ok": True}
 
     def score(self, qid):

@@ -5,8 +5,9 @@
 
 html, body { height: 100%; }
 body {
-  display: grid;
-  grid-template-rows: auto auto 1fr;
+  margin: 0;
+  /* 新 UI 是 .app-shell（侧栏 + 主区）单根结构，
+     旧的「顶栏 + 标签栏 + 视图」三行 grid 会把 app-shell 挤到 auto 行并被裁切。 */
   height: 100vh;
   overflow: hidden;
 }
@@ -328,7 +329,7 @@ body {
 /* ---------------- 设置页日志折叠区 ---------------- */
 .log-fold > summary { list-style: none; }
 .log-fold > summary::-webkit-details-marker { display: none; }
-.log-fold > summary::after { content: '▾'; margin-left: auto; color: var(--fg-3); }
+.log-fold > summary::after { content: '▾'; margin-left: auto; color: var(--fg-2); }
 .log-fold:not([open]) > summary::after { content: '▸'; }
 
 /* ---------------- 优先级微调 ---------------- */

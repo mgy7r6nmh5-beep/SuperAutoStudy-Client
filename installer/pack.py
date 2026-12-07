@@ -27,6 +27,8 @@ SKIP_REL = {
     "client/data.db.bak",
     "app/ai-config.json",
     "app/ai-config.json.bak",
+    "client/ai-config.json",
+    "client/engine.log",
     "client/settings.json",
     # 日志和临时文件不该进发布包：boot.log 里有账号、课程名这些
     "app/boot.log",
@@ -40,6 +42,8 @@ SKIP_REL = {
 SKIP_DIRS = {
     "app/quiz-dump",
     "__pycache__",
+    "_update_backup_20261207_193732",
+    "_update_backup_20261031_144054",
 }
 
 if os.path.exists(OUT):
