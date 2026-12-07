@@ -56,6 +56,10 @@ def _migrate_from_sqlite_backup(conn):
             before = conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
             # 按主键 id 去重
             for r in rows:
+                # 旧版本抓的题目是 GBK 被当 UTF-8 解出来的乱码（含 U+FFFD），
+                # 导进来只会污染界面，直接跳过。
+                if any(isinstance(v, str) and "\ufffd" in v for v in r):
+                    continue
                 rid = r[common.index("id")] if "id" in common else None
                 if rid is not None and conn.execute(
                         "SELECT 1 FROM {} WHERE id=?".format(table), (rid,)).fetchone():

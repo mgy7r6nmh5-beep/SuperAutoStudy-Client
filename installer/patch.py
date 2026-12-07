@@ -32,6 +32,8 @@ FILES = [
     "client/engine.py",
     "client/aes_pure.py",
     "client/extras.py",
+    "client/_ocr_charset.py",
+    "client/ocr_mini.py",
     "client/engine_v2.py",
     "client/quiz_service.py",
     "client/ai_answer.py",

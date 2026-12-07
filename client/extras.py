@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""扩展功能：章节学习次数 / 自动签到 / 外部通知 / 验证码 / 题库答题。
+"""扩展功能：章节学习次数 / 外部通知 / 验证码。
 
 全部走 NetClient（已有 keep-alive 连接复用），不引入第三方依赖。
 验证码识别依赖可选的 ddddocr（装了才自动识别，没装则下载图片提示人工处理）。
@@ -96,90 +96,6 @@ def increase_learning_count(net, course, kids, target, log=print, cancel=None,
     return done
 
 
-# ---------------------------------------------------------------- 自动签到
-
-SIGN_DONE = {"success", "successful", "签到成功", "已经签到", "您已经签到", "已签到"}
-
-
-def _uid(net):
-    return net.cookies.get("_uid", "")
-
-
-def _fid(net):
-    return net.cookies.get("fid", "")
-
-
-def get_activity_list(net, course):
-    """课程活动列表（签到用）。"""
-    url = (MOBILE + "/v2/apis/active/student/activelist?" + urllib.parse.urlencode({
-        "fid": _fid(net), "courseId": course["courseId"],
-        "classId": course["clazzId"], "showNotStartedActive": 0,
-        "_": int(time.time() * 1000),
-    }))
-    st, body = net.get(url, {"Referer": MOOC1 + "/"})
-    if st != 200:
-        return []
-    try:
-        d = json.loads(body)
-        if d.get("result") != 1:
-            return []
-        return (d.get("data") or {}).get("activeList") or []
-    except Exception:
-        return []
-
-
-def pending_signs(activities):
-    """挑出进行中的签到活动。activeType=2 为签到，status=1 为进行中。"""
-    out = []
-    for a in activities or []:
-        if str(a.get("activeType")) not in ("2", "sign"):
-            continue
-        if a.get("status") != 1:
-            continue
-        aid = a.get("activeId") or a.get("id")
-        if not aid:
-            continue
-        nm = (a.get("nameOne") or "") + (a.get("nameTwo") or "") or a.get("name") or "签到"
-        out.append({"activeId": str(aid), "name": nm.strip()})
-    return out
-
-
-def sign_in_course(net, course, log=print):
-    """完成课程当前进行中的普通签到，返回成功次数。"""
-    acts = get_activity_list(net, course)
-    pending = pending_signs(acts)
-    if not pending:
-        return 0
-    signed = 0
-    for a in pending:
-        aid = a["activeId"]
-        log("签到中: {} (id={})".format(a["name"], aid))
-        try:
-            # 预签到
-            net.get(MOBILE + "/newsign/preSign?" + urllib.parse.urlencode({
-                "general": 1, "sys": 1, "ls": 1, "appType": 15, "tid": "",
-                "ut": "s", "uid": _uid(net), "activePrimaryId": aid,
-                "courseId": course["courseId"], "classId": course["clazzId"],
-            }), {"Referer": MOOC1 + "/"})
-            # 正式签到（普通签到，无位置）
-            st, txt = net.get(MOBILE + "/pptSign/stuSignajax?" + urllib.parse.urlencode({
-                "activeId": aid, "uid": _uid(net), "fid": _fid(net),
-                "courseId": course["courseId"], "classId": course["clazzId"],
-                "clientip": "", "objectId": "aaa", "name": "",
-                "useragent": "", "latitude": -1, "longitude": -1, "appType": "15",
-            }), {"Referer": MOOC1 + "/"})
-        except Exception as e:
-            log("签到异常: {}".format(e))
-            continue
-        text = str(txt or "").strip().lower().strip(".!。！,，;； \t\r\n")
-        if text in SIGN_DONE:
-            signed += 1
-            log("签到成功: {}".format(a["name"]))
-        else:
-            log("签到未成功（{}）: {}".format(text[:40], a["name"]))
-    return signed
-
-
 # ---------------------------------------------------------------- 外部通知
 
 def notify(url, title, body, log=print):
@@ -208,8 +124,8 @@ class Captcha:
         self.net = net
         self._ocr = None
         try:
-            import ddddocr
-            self._ocr = ddddocr.DdddOcr(show_ad=False)
+            import ocr_mini
+            self._ocr = ocr_mini.get_ocr()
         except Exception:
             self._ocr = None
 
@@ -236,7 +152,7 @@ class Captcha:
         if not img:
             return False
         try:
-            code = self._ocr.classification(img)
+            code = self._ocr.classify(img)
         except Exception:
             return False
         ok = self.submit(code)

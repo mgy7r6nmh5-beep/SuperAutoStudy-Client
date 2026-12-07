@@ -441,7 +441,7 @@ class StudyEngine2:
         self.store = store
         self.log = log_fn or (lambda m: None)
         self.on_event = on_event or (lambda t, d: None)
-        # 设置读取（签到/学习次数/通知/题库开关）
+        # 设置读取（学习次数/通知/未开放策略）
         self.settings_fn = settings_fn or (lambda: {})
         self.ctx = EngineContext()
         self.cmd_q = queue.Queue()
@@ -646,16 +646,6 @@ class StudyEngine2:
         if not course:
             raise EngineError("课程不在账号下: {}".format(self.ctx.course))
         cfg = self.settings_fn() or {}
-        # 开刷前自动签到（只做进行中的普通签到）
-        if cfg.get("auto_sign"):
-            try:
-                self.ctx.detail = "自动签到"
-                n = extras.sign_in_course(net, course, log=self.log)
-                if n:
-                    self.log("自动签到完成 {} 个".format(n))
-            except Exception as e:
-                self.log("自动签到失败（不影响刷课）: {}".format(e))
-
         self.ctx.detail = "扫描章节"
         ok = self._scan_and_study(net, course, task)
         if self.ctx.cancel.is_set():
