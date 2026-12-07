@@ -161,6 +161,10 @@ function render() {
   const v = $('#view');
   if (!d) { v.innerHTML = `<div class="view-inner"><div class="empty">正在连接本地引擎…</div></div>`; return; }
 
+  // 轮询每 2 秒重建 DOM；保存滚动位置并在重建后恢复，
+  // 否则翻到队列下方会被弹回顶部，看起来像「状态没同步/界面乱跳」。
+  const scrollTop = v.scrollTop;
+
   if (S.view === 'overview') {
     v.innerHTML = viewOverview(d);
     // DOM 被重建，立刻用插值覆盖一次，避免闪回后端旧值
@@ -180,6 +184,8 @@ function render() {
   }
   if (S.view === 'enroll') ensureEnrollCourses(d);
   if (S.view === 'quiz') ensureQuizLoaded(d);
+  // 恢复滚动位置（内容变短时浏览器会自动 clamp）
+  v.scrollTop = scrollTop;
 }
 
 // 已经登录过（库里有 cookie）就不该逼用户再输一次密码才看得到课程。
@@ -329,7 +335,7 @@ function viewOverview(d) {
     </div>`;
 
   // ---- 课程队列（紧凑）
-  const queue = (d.queue || []).filter(c => c.tag !== 'ok').slice(0, 8);
+  const queue = (d.queue || []).filter(c => c.tag !== 'ok');
   const queueHtml = queue.length ? queue.map(c => `
     <div class="dash-course">
       <div class="dash-course-main">
@@ -385,7 +391,7 @@ function courseRow(c) {
   const tagCls = nearDone ? 'tag-accent' : c.tag === 'ok' ? 'tag-ok' : c.tag === 'err' ? 'tag-err'
                : c.tag === 'run' ? 'tag-accent' : 'tag';
   const statusText = nearDone ? '收尾中' : c.statusText;
-  const barCls = nearDone ? 'ok' : c.tag === 'ok' ? 'ok' : c.tag === 'err' ? 'err' : c.tag === 'idle' ? 'idle' : '';
+  const barCls = nearDone ? 'ok' : c.tag === 'ok' ? 'ok' : c.tag === 'err' ? 'err' : (c.tag === 'idle' || c.tag === 'pending') ? 'idle' : '';
   const job = c.currentJob || (c.error ? c.error : (c.remark || ''));
   const resumeParts = [];
   if (c.tag !== 'ok' && !nearDone) {
@@ -436,7 +442,8 @@ function viewCourses(d) {
   }
   // 按状态分区：活跃（进行中/排队/收尾）、异常、已完成。
   // 已完成单独放一个可折叠区，默认收起，避免和正在刷的混在一起看不出重点。
-  const active = d.queue.filter(c => c.tag === 'run' || c.tag === 'idle');
+  // 后端产出的 tag 是 pending（不是 idle）——待处理课程必须归到「正在刷/待刷」
+  const active = d.queue.filter(c => c.tag === 'run' || c.tag === 'pending' || c.tag === 'idle');
   const failed = d.queue.filter(c => c.tag === 'err');
   const done = d.queue.filter(c => c.tag === 'ok');
   const showDone = !!(S.ui && S.ui.showDone);
