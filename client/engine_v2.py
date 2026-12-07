@@ -112,7 +112,7 @@ def _await_risk_clear(what, log=print):
 class NetClient:
     """带强制超时的 HTTP 客户端。任何请求都不会无限阻塞。"""
 
-    def __init__(self, cookies, timeout=15, account=None, store=None):
+    def __init__(self, cookies, timeout=25, account=None, store=None):
         self.ctx = ssl.create_default_context()
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
@@ -220,7 +220,8 @@ class NetClient:
                              {"courseType": "1", "courseFolderId": "0", "Query": "",
                               "superstarClass": "0"}, hdr)
         if st != 200:
-            raise EngineError("课程列表请求失败: HTTP {}".format(st))
+            # 带上响应体前 120 字，HTTP 0 时能看到真实异常（超时/连接重置）
+            raise EngineError("课程列表请求失败: HTTP {} {}".format(st, str(body)[:120]))
         cs = parse_course_list(body)
         # Java CourseUtil 还遍历 visit/interaction 里的课程文件夹
         try:
@@ -248,7 +249,7 @@ class NetClient:
                .format(course["courseId"], course["clazzId"], course.get("cpi", "")))
         st, body = self.get(url)
         if st != 200:
-            raise EngineError("章节页请求失败: HTTP {}".format(st))
+            raise EngineError("章节页请求失败: HTTP {} {}".format(st, str(body)[:120]))
         return body
 
     def cards(self, course, kid):
@@ -544,12 +545,25 @@ class StudyEngine2:
             # 异常退出时任务可能卡在 PROCESSING(1)，必须退回 PENDING 才能被再次认领
             cur = self.store.one("SELECT status,retry_count FROM th_wk_queue WHERE id=?", (task["id"],))
             if cur and cur["status"] == PROCESSING:
+                msg = str(e)
+                # 网络类失败（超时/HTTP 0/连接重置）是环境问题，不是任务本身失败，
+                # 不消耗 retry_count，否则网络抖几次就把任务判死。
+                is_net = ("HTTP 0" in msg or "timed out" in msg.lower()
+                          or "请求失败" in msg or "Connection" in msg
+                          or "timeout" in msg.lower())
                 retry = int(cur.get("retry_count") or 0)
-                if retry + 1 >= MAX_AUTO_RETRY:
+                if is_net:
+                    self.store.queue_set_status(task["id"], PENDING)
+                    self.log("网络异常退回队列（不计重试）: {} ({})".format(
+                        task.get("course_name"), e))
+                    # 网络问题退避 30 秒，别立刻又撞同一堵墙
+                    time.sleep(30)
+                elif retry + 1 >= MAX_AUTO_RETRY:
                     self.store.queue_set_status(task["id"], ABNORMAL, retry_delta=1)
+                    self.log("任务异常退回队列: {} ({})".format(task.get("course_name"), e))
                 else:
                     self.store.queue_set_status(task["id"], PENDING, retry_delta=1)
-                self.log("任务异常退回队列: {} ({})".format(task.get("course_name"), e))
+                    self.log("任务异常退回队列: {} ({})".format(task.get("course_name"), e))
             raise
         finally:
             self.ctx.current_qid = None

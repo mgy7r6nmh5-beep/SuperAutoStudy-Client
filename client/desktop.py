@@ -148,14 +148,8 @@ def main():
                 svc.start_keep_awake_thread()
         except Exception as _e:
             print("[desktop] 防休眠启动失败: {}".format(_e))
-        # 新架构：打开客户端即自动启动刷课引擎，无需手动点「启动服务」，
-        # 也不再拉起 MySQL / Java。引擎失败不影响界面可用。
-        # 打开即自动启动刷课引擎（desktop 自建 HTTPServer，不走 server.main）
-        try:
-            if svc.ENGINE and not (svc.ENGINE.thread and svc.ENGINE.thread.is_alive()):
-                svc.ENGINE.start()
-        except Exception as _e:
-            print("[desktop] 引擎启动失败: {}".format(_e))
+        # 打开客户端只初始化，不自动开刷。由用户在界面点「启动引擎」开始，
+        # 避免一打开就跑 retry 到上限 / 课程名失效的任务反复报错。
         if not wait_port(port):
             fatal("SuperAutoStudy 启动失败", "本地服务没能起来（端口 {}）。".format(port))
             return 1

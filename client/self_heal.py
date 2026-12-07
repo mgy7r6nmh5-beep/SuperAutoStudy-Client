@@ -152,7 +152,7 @@ class SelfHealer:
         if not net_factory:
             return 0
         rows = self.store.query("""
-            SELECT * FROM th_wk_queue WHERE status IN (?,?)
+            SELECT * FROM th_wk_queue WHERE status IN (?,?,?,?)
               AND COALESCE(retry_count,0) < ?
             ORDER BY id
         """, (PENDING, PROCESSING, QUEUE, ABNORMAL, MAX_AUTO_RETRY))
