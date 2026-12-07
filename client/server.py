@@ -376,12 +376,30 @@ def build_state():
         "recentVideos": [{"course": x["course_name"], "status": "ok" if x["status"] == 4 else "err", "job": x.get("current_job") or ""} for x in STORE.query("SELECT course_name,status,current_job FROM th_wk_log ORDER BY id DESC LIMIT 5")], "update": update_public_state(),
     }
 
+    # 引擎当前正在处理的那一行：靠快照里的 current_qid 认，比看 status 靠谱
+    # （引擎跑起来时队列行的 status 未必同步成 1，会出现「正在刷却显示待处理」）
+    running_id = str(snap.get("current_qid") or "")
+
     for r in rows:
         qstatus = r.get("status") or 0
         lstatus = r.get("lstatus")
         errmsg = r.get("error_message")
-        if lstatus == engine.FINISHED or qstatus == engine.FINISHED:
+        idx = int(r.get("current_chapter_index") or 0)
+        nfail = len([x for x in (r.get("failed_chapters") or "").split(",") if x.strip()])
+        # 「已完成」不能只看 status。旧版（以及 Java 时代迁过来的行）status 是 4，
+        # 但断点游标还停在 0、甚至还记着失败章节，实际根本没刷完 —— 这类课程
+        # 混进「已完成」里最误导人。判据改成三件事同时成立：
+        #   最近一次日志是完成态 + 断点游标走过（idx > 0）+ 没有失败章节
+        if running_id and str(r["id"]) == running_id:
+            tag, text = "run", "进行中"
+        elif lstatus == engine.FINISHED and nfail:
+            tag, text = "err", "未刷完（{} 章失败）".format(nfail)
+        elif lstatus == engine.FINISHED and idx > 0:
             tag, text = "ok", "已完成"
+        elif lstatus == engine.FINISHED:
+            tag, text = "pending", "待复核（无进度记录）"
+        elif lstatus is None and qstatus == engine.FINISHED:
+            tag, text = "pending", "待复核（无刷课记录）"
         elif lstatus == engine.ABNORMAL or qstatus == engine.ABNORMAL:
             tag, text = "err", "异常"
         elif qstatus in (engine.PROCESSING, engine.QUEUE):

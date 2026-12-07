@@ -92,6 +92,7 @@
 - **任务点抓取慢**：每个请求都重新 TLS 握手，77 章要几十秒。加连接复用后 3.5 秒，二次打开走缓存 0.01 秒
 - **答题乱码**：超星同一站点混发 UTF-8 和 GBK，`decode("utf-8","replace")` 把 GBK 页面变成一堆 `\ufffd`。加编码嗅探回退 GB18030，迁移导入时也过滤掉历史乱码行
 - **仪表盘状态滞后**：前端 2 秒轮询但状态标签用了 `idle`，后端发的是 `pending`，对不上就一直显示旧状态。已统一
+- **「已完成」里混着没刷完的课**：判完成只看 `status=4`，旧版/Java 时代迁过来的行游标还停在 0、甚至记着失败章节，照样算完成。现在要求「日志完成态 + 断点游标走过 + 无失败章节」三条同时成立；不满足的退回「待复核（无进度记录）」，本机实测 8 门虚标课程被移出已完成
 
 ---
 
@@ -159,9 +160,9 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---|---|
-| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `103a14a99b9c2c9c3c1ed473110a6fd7f615f61efa671e2e6342f12c1634187b` |
-| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `ac1644f6d0584c1ca5aced6becc1ea59fefc56f2575d742520e7c4706dc7377d` |
-| `SuperAutoStudy-client-1.0.23.zip` | 812.9 KB | `90b1404ac11473210becad0598ecf2774338d0276779999176600b9d5cfbbf20` |
+| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `945b1dc73ded41a9ce507a97372fb769c52a288aa28969db1c9ea1aaa91ec72f` |
+| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `213aaee36625c934c22f6c1f5bb5b6687524cabc427cd8e29e70355ebd680056` |
+| `SuperAutoStudy-client-1.0.23.zip` | 813.4 KB | `db098abd8c04dfaca9d40742ff7842bf4e4adb1822f65160d9880d452f17f6ab` |
 | `SuperAutoStudy-ocr-1.0.23.zip` | 42.4 MB | `098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e` |
 
 便携包与安装包内容一致（自带 Python 3.13 运行时，846 个文件），
