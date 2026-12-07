@@ -12,7 +12,7 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)          # 仓库根
 SRC = os.path.join(ROOT, "dist-portable", "SuperAutoStudy")
-OUT = os.path.join(ROOT, "dist-portable", "SuperAutoStudy-portable.zip")
+OUT = os.path.join(ROOT, "dist-portable", "SuperAutoStudy-portable-1.0.23.zip")
 
 STORED_EXT = {".jar", ".zip", ".png", ".jpg", ".jpeg", ".gz", ".7z", ".mp4", ".xz"}
 
