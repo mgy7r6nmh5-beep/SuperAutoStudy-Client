@@ -60,9 +60,10 @@ const S = {
   logFilter: '',
   logOnlyErr: false,
   logAutoScroll: true,
+  ui: { showDone: false, quizManualOnly: false },
   enroll: { courses: null, picked: new Set(), loading: false },
   points: {},          // courseId -> {loading, data, error, at}
-  // 答题模块：items 为后端原始行，answers 缓存用户在界面上的改动
+  // 答题模块：items 为服务端原始行，answers 缓存用户在界面上的改动
   // （pid -> {qid: answer}），不直接写回 items，免得重绘把用户输入冲掉。
   quiz: { items: null, loading: false, error: '', answers: {}, ai: null, submitting: {},
           recent: null, recentLoading: false },
@@ -84,36 +85,59 @@ async function poll() {
       // 首次拿到数据时任何视图都要重绘（否则直接落在 #settings 会一直显示「正在连接」）；
       // 之后只有总览/课程随轮询重绘，设置/选课/日志保留用户输入与滚动位置。
       if (first || S.view === 'overview' || S.view === 'courses') render();
-      // 日志 / 设置保留用户的输入、勾选与滚动位，只做局部刷新
-      else if (S.view === 'logs') renderLogs(d, true);
-      else if (S.view === 'settings') renderUpdate(d);
+      // 设置页保留输入/勾选/滚动位，只做局部刷新（日志折叠区在其中局部刷新）
+      else if (S.view === 'settings') { renderUpdate(d); renderLogs(d, true); }
     }
   } catch (e) {
-    /* 服务刚起/刚停时会失败，忽略 */
+    /* 引擎刚起/刚停时会失败，忽略 */
   }
 }
 
 /* ---------------- 顶栏 ---------------- */
 function renderTopbar(d) {
-  const acc = d.account;
-  const starOn = acc && acc.logged_in;
-  const items = [
-    // 注意：类名是 dot-ok / dot-err（见 tokens.css），不是 ok / err —— 写错的话
-    // class 会变成 "dot ok"，两个类都不存在，圆点永远是灰的。
-    { name: 'MySQL', on: d.services.mysql, dot: d.services.mysql ? 'dot-ok' : 'dot-err' },
-    { name: '后端', on: d.services.backend, dot: d.services.backend ? 'dot-ok' : 'dot-err' },
-    {
-      name: starOn ? `超星 ${acc.account}` : '超星 未登录',
-      on: !!starOn,
-      dot: starOn ? 'dot-ok' : 'dot-err',
-    },
-  ];
-  $('#svc').innerHTML = items.map(it => `
-    <span class="svc-item ${it.on ? 'on' : ''}">
-      <span class="dot ${it.dot}"></span>${esc(it.name)}
-    </span>`).join('');
-}
+  // 侧栏引擎卡
+  const on = !!(d.services && d.services.engine);
+  const dot = $('#engine-dot'), state = $('#engine-state'), detail = $('#engine-detail');
+  if (dot) { dot.classList.toggle('on', on); dot.classList.toggle('off', !on); }
+  if (state) state.textContent = on ? '运行中' : '已停止';
+  if (detail) {
+    const eng = d.engine || {};
+    const labels = {idle:'空闲', video:'播放中', chapter:'扫描章节', prepare:'准备中', error:'异常'};
+    detail.textContent = on
+      ? (labels[eng.phase] || eng.phase || '运行中') + (eng.detail ? ' · ' + eng.detail : '')
+      : '点下方按钮启动引擎';
+  }
+  const toggle = $('#btn-toggle-engine');
+  if (toggle) toggle.textContent = on ? '暂停引擎' : '启动引擎';
 
+  // 保存当前播放快照供逐秒插值
+  setLiveSnap((d.live && d.live[0]) || null, d.engine);
+
+  // 侧栏账号
+  const acc = d.account;
+  const sa = $('#side-account');
+  if (sa) sa.innerHTML = acc && acc.logged_in
+    ? `账号 <b>${esc(acc.account)}</b>` : '未登录';
+
+  // 顶栏状态：简短显示引擎 + 待答题数
+  const ts = $('#topbar-status');
+  if (ts) {
+    const parts = [];
+    if (on) parts.push('<span class="topbar-pill" style="color:var(--ok)">引擎运行中</span>');
+    else parts.push('<span class="topbar-pill" style="color:var(--err)">引擎已停</span>');
+    const qn = d.quizPending || 0;
+    if (qn) parts.push('<span class="topbar-pill" style="color:var(--warn)">待答题 ' + qn + '</span>');
+    ts.innerHTML = parts.join('');
+  }
+
+  // 面包屑：当前页名
+  const crumb = $('#crumb');
+  if (crumb) {
+    const names = {overview:'总览', courses:'课程队列', quiz:'答题',
+                   enroll:'登录 / 选课', settings:'设置'};
+    crumb.textContent = names[S.view] || '总览';
+  }
+}
 /* 答题小红点：轮询里更新，不随视图重绘，用户切到别的页也能看到还有几份没处理 */
 function renderQuizBadge(d) {
   const el = $('#quiz-badge');
@@ -127,17 +151,25 @@ function renderQuizBadge(d) {
 function render() {
   const d = S.data;
   const v = $('#view');
-  if (!d) { v.innerHTML = `<div class="view-inner"><div class="empty">正在连接本地服务…</div></div>`; return; }
+  if (!d) { v.innerHTML = `<div class="view-inner"><div class="empty">正在连接本地引擎…</div></div>`; return; }
 
-  if (S.view === 'overview') v.innerHTML = viewOverview(d);
+  if (S.view === 'overview') {
+    v.innerHTML = viewOverview(d);
+    // DOM 被重建，立刻用插值覆盖一次，避免闪回后端旧值
+    liveTick();
+  }
   else if (S.view === 'courses') v.innerHTML = viewCourses(d);
   else if (S.view === 'quiz') v.innerHTML = viewQuiz(d);
   else if (S.view === 'enroll') v.innerHTML = viewEnroll(d);
   else if (S.view === 'settings') v.innerHTML = viewSettings(d);
-  else if (S.view === 'logs') v.innerHTML = viewLogsShell(d);
 
-  if (S.view === 'logs') renderLogs(d, false);
-  if (S.view === 'settings') { renderUpdate(d); renderAiConfig(); }
+  if (S.view === 'settings') {
+    renderUpdate(d);
+    renderAiConfig();
+    const shell = $('#logs-shell');
+    if (shell && !$('#log-box')) shell.innerHTML = viewLogsShell();
+    renderLogs(d, false);
+  }
   if (S.view === 'enroll') ensureEnrollCourses(d);
   if (S.view === 'quiz') ensureQuizLoaded(d);
 }
@@ -169,138 +201,271 @@ async function ensureEnrollCourses(d) {
   }
 }
 
-/* ---------------- 总览 ---------------- */
+/* ---------------- 总览（仪表盘） ---------------- */
+function ringSvg(pct) {
+  const R = 54, C = 2 * Math.PI * R;
+  const off = C * (1 - Math.max(0, Math.min(100, pct)) / 100);
+  return `<div class="ring-wrap">
+    <svg class="ring" viewBox="0 0 132 132">
+      <circle class="ring-bg" cx="66" cy="66" r="${R}"/>
+      <circle class="ring-fg" cx="66" cy="66" r="${R}"
+              stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/>
+    </svg>
+    <div class="ring-center">
+      <div class="ring-pct">${pct.toFixed(0)}<span style="font-size:14px">%</span></div>
+      <div class="ring-sub">本视频</div>
+    </div>
+  </div>`;
+}
+
+// 逐秒插值：后端每 60s 才上报一次位置，前端按上次上报时间本地推算，
+// 让进度条和数字看起来是连续走的。每 2 秒 poll 会用真实值校准。
+let _liveSnap = null;
+function setLiveSnap(v, eng) {
+  if (!v) { _liveSnap = null; return; }
+  const pos = v.position || 0, dur = v.duration || 0;
+  const ts = (eng && eng.last_report_ts) || Date.now()/1000;
+  const startTs = (eng && eng.task_start_ts) || Date.now()/1000;
+  // 关键：poll 每 2 秒拿到的是同一份后端数据（后端 60s 才上报一次），
+  // 如果每次都重置基准，插值会被打回原点，看起来进度不走/乱跳。
+  // 只有当上报位置或时间戳真的变了，才换基准。
+  if (_liveSnap && _liveSnap.position === pos && _liveSnap.lastTs === ts) {
+    _liveSnap.duration = dur;
+    return;
+  }
+  _liveSnap = { position: pos, duration: dur, lastTs: ts, startTs: startTs };
+}
+function liveTick() {
+  if (!_liveSnap || S.view !== 'overview') return;
+  const posEl = $('#live-pos'), leftEl = $('#live-left');
+  const elapsedEl = $('#live-elapsed'), ringEl = $('#live-ring');
+  if (!posEl) return;
+  const now = Date.now()/1000;
+  // 距上次真实上报过了多久。上报是每 60s 一次，插值不能超过这个步长，
+  // 否则会跑在真实进度前面；下一次上报会把基准校正回来。
+  const delta = Math.min(59, Math.max(0, now - _liveSnap.lastTs));
+  const dur = _liveSnap.duration;
+  const pos = Math.min(dur, _liveSnap.position + delta);
+  posEl.textContent = fmtDur(pos);
+  if (leftEl) leftEl.textContent = fmtDur(Math.max(0, dur - pos));
+  // 已进行 = 本次播放会话的墙钟时长（从 start_ts 起），封顶到当前位置
+  if (elapsedEl) elapsedEl.textContent = fmtDur(Math.min(pos, Math.max(0, now - _liveSnap.startTs)));
+  if (ringEl) {
+    const pct = dur ? pos * 100 / dur : 0;
+    const circle = ringEl.querySelector('.ring-fg');
+    const label = ringEl.querySelector('.ring-pct');
+    if (circle && label) {
+      const C = 2 * Math.PI * 54;
+      circle.setAttribute('stroke-dashoffset', (C * (1 - Math.min(100, pct) / 100)).toFixed(1));
+      label.innerHTML = pct.toFixed(0) + '<span style="font-size:14px">%</span>';
+    }
+  }
+}
+setInterval(liveTick, 1000);
+
 function viewOverview(d) {
   const st = d.stats;
-  const svcOk = d.services.mysql && d.services.backend;
+  const v = (d.live && d.live[0]) || null;
+  const engOn = !!(d.services && d.services.engine);
 
-  let liveHtml;
-  if (!d.services.backend) {
-    liveHtml = `<div class="empty">后端未运行，点右上角「启动服务」开始刷课</div>`;
-  } else if (!d.live || !d.live.length) {
-    liveHtml = `<div class="empty">当前没有正在刷的视频（可能都在排队或已完成）</div>`;
+  // ---- 核心 hero：当前正在刷什么
+  let hero;
+  if (!engOn) {
+    hero = `<div class="hero idle">
+      <div>
+        <div class="hero-label">引擎未运行</div>
+        <div class="hero-course">点侧边栏底部「启动引擎」开始刷课</div>
+      </div></div>`;
+  } else if (!v) {
+    hero = `<div class="hero idle">
+      <div>
+        <div class="hero-label" style="color:var(--ok)"><span class="live-dot" style="background:var(--ok)"></span>引擎运行中</div>
+        <div class="hero-course">当前没有正在刷的视频</div>
+        <div class="hero-job">队列里的课程会在上一门刷完后自动开始</div>
+      </div></div>`;
   } else {
-    liveHtml = `<div class="live-list">` + d.live.map(v => `
-      <div class="live-card">
-        <div class="live-head">
-          <span class="live-thread">${esc(v.thread)}</span>
-          <span class="live-course">${esc(v.course)}</span>
+    const pos = v.position || 0, dur = v.duration || 0;
+    const left = Math.max(0, dur - pos);
+    const pct = v.percent || 0;
+    hero = `<div class="hero" data-live="1">
+      <div style="position:relative">
+        <div class="hero-label"><span class="live-dot"></span>正在播放 · ${esc(v.thread || '引擎')}</div>
+        <div class="hero-course">${esc(v.course)}</div>
+        <div class="hero-job">${esc(v.job)}</div>
+        <div class="hero-metrics">
+          <div class="hero-metric"><div class="k">播放位置</div>
+            <div class="v"><span id="live-pos">${fmtDur(pos)}</span> <small>/ ${fmtDur(dur)}</small></div></div>
+          <div class="hero-metric"><div class="k">剩余时间</div>
+            <div class="v" id="live-left">${fmtDur(left)}</div></div>
+          <div class="hero-metric"><div class="k">已进行</div>
+            <div class="v" id="live-elapsed">${fmtDur(v.elapsed || 0)}</div></div>
+          <div class="hero-metric"><div class="k">遍次</div>
+            <div class="v">第 ${v.round || 1} 遍</div></div>
         </div>
-        <div class="live-job">${esc(v.job)}</div>
-        <div class="bar-row">
-          <div class="bar"><i style="width:${Math.min(100, v.percent)}%"></i></div>
-          <span class="bar-pct">${v.percent.toFixed(1)}%</span>
-        </div>
-        <div class="live-meta">播放位置 ${fmtDur(v.position)} / ${fmtDur(v.duration)}
-          · 已进行 ${fmtDur(v.elapsed)}${v.round > 1 ? ` · 第 ${v.round} 遍` : ''}</div>
-
-      </div>`).join('') + `</div>`;
+      </div>
+      <div id="live-ring">${ringSvg(pct)}</div>
+    </div>`;
   }
 
-  const recent = (d.recentVideos || []).slice().reverse();
-  const recentHtml = recent.length ? `<div class="job-list">` + recent.map(r => `
-      <div class="job-row">
-        <svg class="job-mark ${/计分$/.test(r.result) ? 'ok' : 'no'}" viewBox="0 0 24 24" fill="none"
-             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          ${/计分$/.test(r.result) ? '<path d="M20 6L9 17l-5-5"/>' : '<path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/>'}
-        </svg>
-        <div class="job-name">${esc(r.job)}</div>
-        <div class="job-chapter">${esc(r.course)}</div>
-        <div class="job-type">${esc(r.result)}</div>
-      </div>`).join('') + `</div>` : `<div class="empty">暂无记录</div>`;
+  // ---- 统计条
+  const statsHtml = `
+    <div class="stats-row">
+      <div class="stat-card"><div class="stat-icon run">▶</div>
+        <div><div class="stat-num">${st.running}</div><div class="stat-label">进行中</div></div></div>
+      <div class="stat-card"><div class="stat-icon done">✓</div>
+        <div><div class="stat-num">${st.done}</div><div class="stat-label">已完成</div></div></div>
+      <div class="stat-card"><div class="stat-icon pending">◷</div>
+        <div><div class="stat-num">${st.pending}</div><div class="stat-label">待处理</div></div></div>
+      <div class="stat-card"><div class="stat-icon failed">!</div>
+        <div><div class="stat-num">${st.failed}</div><div class="stat-label">异常</div></div></div>
+    </div>`;
+
+  // ---- 课程队列（紧凑）
+  const queue = (d.queue || []).filter(c => c.tag !== 'ok').slice(0, 8);
+  const queueHtml = queue.length ? queue.map(c => `
+    <div class="dash-course">
+      <div class="dash-course-main">
+        <div class="dash-course-name" title="${esc(c.courseName)}">${esc(c.courseName || '—')}</div>
+        <div class="dash-course-sub">优先级 ${c.priority} · ${esc(c.statusText)}</div>
+      </div>
+      <div class="dash-course-status">
+        <span class="tag ${c.tag === 'err' ? 'tag-err' : 'tag-accent'}">${esc(c.statusText)}</span>
+        <span class="mono" style="font-size:11px;color:var(--fg-2)">${c.progress.toFixed(0)}%</span>
+      </div>
+      <div class="dash-course-bar ${c.tag === 'err' ? 'err' : ''}"><i style="width:${c.progress}%"></i></div>
+      <div class="dash-course-ops">
+        ${c.tag !== 'ok' ? `<button class="btn btn-primary btn-sm" data-act="switch-course"
+            data-id="${esc(c.id)}" data-name="${esc(c.courseName)}">立即刷</button>` : ''}
+        <button class="btn btn-ghost btn-sm" data-act="points" data-id="${esc(c.courseId)}"
+                data-name="${esc(c.courseName)}">任务点</button>
+      </div>
+    </div>`).join('') : `<div class="dash-empty">队列里没有待刷课程</div>`;
+
+  // ---- 最近完成
+  const recent = (d.recentVideos || []).slice().reverse().slice(0, 8);
+  const recentHtml = recent.length ? recent.map(r => {
+    const ok = /计分$/.test(r.result);
+    return `<div class="recent-row">
+      <span class="recent-mark ${ok ? 'ok' : 'no'}">${ok ? '✓' : '!'}</span>
+      <span class="recent-name" title="${esc(r.job)}">${esc(r.job)}</span>
+      <span class="mono" style="font-size:10px;color:var(--fg-2)">${esc(r.result)}</span>
+    </div>`;
+  }).join('') : `<div class="dash-empty">还没有完成记录</div>`;
 
   return `<div class="view-inner">
-    <div class="stats">
-      <div class="stat"><div class="stat-label">课程总数</div><div class="stat-value">${st.total}</div></div>
-      <div class="stat"><div class="stat-label">进行中</div><div class="stat-value run">${st.running}</div></div>
-      <div class="stat"><div class="stat-label">已完成</div><div class="stat-value ok">${st.done}</div></div>
-      <div class="stat"><div class="stat-label">异常</div><div class="stat-value err">${st.failed}</div></div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <span class="panel-title">正在刷的视频</span>
-        <span class="faint" style="font-size:var(--t-xs)">实时</span>
+    ${hero}
+    ${statsHtml}
+    <div class="dash-grid">
+      <div class="dash-panel">
+        <div class="panel-head"><span class="panel-title">课程队列</span>
+          <button class="btn btn-ghost btn-sm" data-act="nav" data-view="courses">查看全部 →</button></div>
+        <div class="panel-body">${queueHtml}</div>
       </div>
-      ${liveHtml}
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><span class="panel-title">最近完成的视频</span></div>
-      ${recentHtml}
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><span class="panel-title">运行环境</span></div>
-      <dl class="kv">
-        <dt>服务状态</dt><dd>${svcOk ? '正常' : '未就绪'}</dd>
-        <dt>部署目录</dt><dd>${esc(d.services.root)}</dd>
-        <dt>日志文件</dt><dd>${esc(d.services.log)}</dd>
-        <dt>刷课方式</dt><dd>单课串行 · 真实播放节奏（不倍速）· 断点续刷开启</dd>
-        <dt>防休眠</dt><dd>${d.settings.keep_awake
-          ? (d.keep_awake && d.keep_awake.active ? '已开启 · 生效中' : '已开启')
-          : '已关闭'}</dd>
-      </dl>
+      <div class="dash-panel">
+        <div class="panel-head"><span class="panel-title">最近完成</span></div>
+        <div class="panel-body">${recentHtml}</div>
+      </div>
     </div>
   </div>`;
 }
 
 /* ---------------- 课程队列 ---------------- */
+function courseRow(c) {
+  // 进度已到 100% 却还挂着「进行中」，是引擎收尾阶段写库没走完，
+  // 显示成「收尾中」比「进行中 100%」更符合直觉
+  const nearDone = c.progress >= 99.5 && c.tag === 'run';
+  const tagCls = nearDone ? 'tag-accent' : c.tag === 'ok' ? 'tag-ok' : c.tag === 'err' ? 'tag-err'
+               : c.tag === 'run' ? 'tag-accent' : 'tag';
+  const statusText = nearDone ? '收尾中' : c.statusText;
+  const barCls = nearDone ? 'ok' : c.tag === 'ok' ? 'ok' : c.tag === 'err' ? 'err' : c.tag === 'idle' ? 'idle' : '';
+  const job = c.currentJob || (c.error ? c.error : (c.remark || ''));
+  const resumeParts = [];
+  if (c.tag !== 'ok' && !nearDone) {
+    if (c.chapter != null) resumeParts.push(`第 ${(c.chapter || 0) + 1} 章`);
+    if (c.failedChapterCount) resumeParts.push(`失败 ${c.failedChapterCount} 章`);
+    if (c.resumeVideoSeconds) resumeParts.push(`续播 ${fmtDur(c.resumeVideoSeconds)}`);
+  }
+  const resumeText = resumeParts.join(' · ');
+  return `<div class="course-row">
+    <div>
+      <div class="course-name" title="${esc(c.courseName)}">${esc(c.courseName || '—')}</div>
+      <div class="course-sub">${esc(c.courseId)} · 优先级 ${c.priority}${resumeText ? ` · ${esc(resumeText)}` : ''}</div>
+    </div>
+    <div><span class="tag ${tagCls}">${esc(statusText)}</span></div>
+    <div class="bar-row">
+      <div class="bar ${barCls}"><i style="width:${c.progress}%"></i></div>
+      <span class="bar-pct">${c.progress.toFixed(1)}%</span>
+    </div>
+    <div class="course-job" title="${esc(job)}${c.chapter != null ? ` · 章节索引 ${c.chapter}` : ''}">
+      ${esc(job || '—')}
+    </div>
+    <div class="course-ops">
+      ${c.tag !== 'ok' ? `<button class="btn btn-primary btn-sm" data-act="switch-course"
+              data-id="${esc(c.id)}" data-name="${esc(c.courseName)}"
+              title="中断当前视频，立即刷这门">立即刷</button>` : ''}
+      <button class="btn btn-ghost" data-act="points" data-id="${esc(c.courseId)}"
+              data-name="${esc(c.courseName)}">任务点</button>
+      <span class="prio-ctl" title="点数字上下调，1 最高">
+        <button class="btn btn-ghost btn-icon" data-act="prio" data-delta="-1"
+                data-id="${esc(c.id)}" data-prio="${c.priority}">−</button>
+        <span class="prio-val">${c.priority}</span>
+        <button class="btn btn-ghost btn-icon" data-act="prio" data-delta="1"
+                data-id="${esc(c.id)}" data-prio="${c.priority}">+</button>
+      </span>
+      ${(c.retryLimitReached || c.tag === 'err')
+        ? `<button class="btn btn-ghost" data-act="row-reset" data-id="${esc(c.id)}">续刷</button>` : ''}
+      <button class="btn btn-danger" data-act="del" data-id="${esc(c.id)}"
+              data-name="${esc(c.courseName)}">移除</button>
+    </div>
+  </div>`;
+}
+
 function viewCourses(d) {
   if (!d.queue.length) {
     return `<div class="view-inner"><div class="panel"><div class="empty">
       队列里还没有课程。去「登录 / 选课」把课程加进来。
     </div></div></div>`;
   }
-  const rows = d.queue.map(c => {
-    const barCls = c.tag === 'ok' ? 'ok' : c.tag === 'err' ? 'err' : c.tag === 'idle' ? 'idle' : '';
-    const tagCls = c.tag === 'ok' ? 'tag-ok' : c.tag === 'err' ? 'tag-err'
-                 : c.tag === 'run' ? 'tag-accent' : 'tag';
-    const job = c.currentJob || (c.error ? c.error : (c.remark || ''));
-    const resumeParts = [];
-    if (c.tag !== 'ok') {
-      if (c.chapter != null) resumeParts.push(`第 ${(c.chapter || 0) + 1} 章`);
-      if (c.failedChapterCount) resumeParts.push(`失败 ${c.failedChapterCount} 章`);
-      if (c.resumeVideoSeconds) resumeParts.push(`续播 ${fmtDur(c.resumeVideoSeconds)}`);
-    }
-    const resumeText = resumeParts.join(' · ');
-    return `<div class="course-row">
-      <div>
-        <div class="course-name" title="${esc(c.courseName)}">${esc(c.courseName || '—')}</div>
-        <div class="course-sub">${esc(c.courseId)} · 优先级 ${c.priority}${resumeText ? ` · ${esc(resumeText)}` : ''}</div>
-      </div>
-      <div><span class="tag ${tagCls}">${esc(c.statusText)}</span></div>
-      <div class="bar-row">
-        <div class="bar ${barCls}"><i style="width:${c.progress}%"></i></div>
-        <span class="bar-pct">${c.progress.toFixed(1)}%</span>
-      </div>
-      <div class="course-job" title="${esc(job)}${c.chapter != null ? ` · 章节索引 ${c.chapter}` : ''}">
-        ${esc(job || '—')}
-      </div>
-      <div class="course-ops">
-        <button class="btn btn-ghost" data-act="points" data-id="${esc(c.courseId)}"
-                data-name="${esc(c.courseName)}">任务点</button>
-        <button class="btn btn-ghost" data-act="prio" data-id="${esc(c.id)}"
-                data-prio="${c.priority}">优先级</button>
-        ${(c.retryLimitReached || c.tag === 'err')
-          ? `<button class="btn btn-ghost" data-act="row-reset" data-id="${esc(c.id)}">续刷</button>` : ''}
-        <button class="btn btn-danger" data-act="del" data-id="${esc(c.id)}"
-                data-name="${esc(c.courseName)}">移除</button>
-      </div>
-    </div>`;
-  }).join('');
+  // 按状态分区：活跃（进行中/排队/收尾）、异常、已完成。
+  // 已完成单独放一个可折叠区，默认收起，避免和正在刷的混在一起看不出重点。
+  const active = d.queue.filter(c => c.tag === 'run' || c.tag === 'idle');
+  const failed = d.queue.filter(c => c.tag === 'err');
+  const done = d.queue.filter(c => c.tag === 'ok');
+  const showDone = !!(S.ui && S.ui.showDone);
 
-  return `<div class="view-inner">
-    <div class="panel">
+  let html = '';
+  if (active.length) {
+    html += `<div class="panel">
       <div class="panel-head">
-        <span class="panel-title">课程队列 · ${d.queue.length} 门</span>
+        <span class="panel-title">正在刷 / 待刷 · ${active.length} 门</span>
         <span class="faint" style="font-size:var(--t-xs)">每 2 秒刷新</span>
       </div>
-      <div class="course-list">${rows}</div>
-    </div>
+      <div class="course-list">${active.map(courseRow).join('')}</div>
+    </div>`;
+  }
+  if (failed.length) {
+    html += `<div class="panel">
+      <div class="panel-head"><span class="panel-title">异常 · ${failed.length} 门</span></div>
+      <div class="course-list">${failed.map(courseRow).join('')}</div>
+    </div>`;
+  }
+  if (done.length) {
+    html += `<div class="panel">
+      <div class="panel-head">
+        <button class="btn btn-ghost" data-act="toggle-done" style="padding:0">
+          <span class="panel-title">已完成 · ${done.length} 门</span>
+          <span class="faint" style="font-size:var(--t-xs);margin-left:8px">${showDone ? '收起' : '展开'}</span>
+        </button>
+      </div>
+      ${showDone ? `<div class="course-list">${done.map(courseRow).join('')}</div>` : ''}
+    </div>`;
+  }
+
+  return `<div class="view-inner">
+    ${html}
     <div class="hint">
       提示：删除队列行是<b>唯一能真正停掉一门课</b>的方式（把状态改成「异常」会被启动自愈拉回来）。
-      删除后正在执行的那一轮仍会跑完，要立刻停只能重启后端。
+      删除后正在执行的那一轮仍会跑完；要立即停止请点侧边栏底部「暂停引擎」。
     </div>
   </div>`;
 }
@@ -366,6 +531,8 @@ function viewEnroll(d) {
       <div class="panel-head">
         <span class="panel-title">选择要刷的课程</span>
         <span class="row">
+          <button class="btn btn-ghost btn-sm" data-act="pick-all">全选</button>
+          <button class="btn btn-ghost btn-sm" data-act="pick-none">全不选</button>
           <span class="faint" style="font-size:var(--t-xs)">已选 ${pickedCount}</span>
           <button class="btn btn-primary" data-act="enroll" ${pickedCount ? '' : 'disabled'}>
             加入队列
@@ -467,7 +634,7 @@ function viewSettings(d) {
           硅基流动就填 <span class="mono">https://api.siliconflow.cn/v1</span> +
           <span class="mono">Qwen/Qwen2.5-7B-Instruct</span>，一份 5 题的卷子大约 700 token，
           一个学期的测验也就几分钱。<br>
-          保存后立即生效，不用重启后端。这里填的 key 只存在本机
+          保存后立即生效。这里填的 key 只存在本机
           <span class="mono" id="ai-path">app/ai-config.json</span>。
         </div>
 
@@ -485,6 +652,14 @@ function viewSettings(d) {
       </div>
       <div id="update-body"></div>
     </div>
+
+    <details class="panel log-fold" style="margin-top:var(--s4)">
+      <summary class="panel-head" style="cursor:pointer">
+        <span class="panel-title">运行日志</span>
+        <span class="hint">点开查看刷课引擎实时日志</span>
+      </summary>
+      <div id="logs-shell"></div>
+    </details>
   </div>`;
 }
 
@@ -639,8 +814,8 @@ function viewQuizRecent() {
   if (!list || !list.length) return '';
   const rows = list.map(it => {
     const has = it.score != null;
-    const s = has ? `${it.score}${it.fullScore ? ' / ' + it.fullScore : ''}` : '—';
-    const color = has ? (it.fullScore && it.score >= it.fullScore * 0.6 ? 'var(--ok)' : 'var(--err)') : 'var(--fg-2)';
+    const s = has ? `${it.score}${(it.fullScore || it.full_score) ? ' / ' + (it.fullScore || it.full_score) : ''}` : '—';
+    const color = has ? ((it.fullScore || it.full_score) && it.score >= (it.fullScore || it.full_score) * 0.6 ? 'var(--ok)' : 'var(--err)') : 'var(--fg-2)';
     // 交卷时间（update_time 就是提交那一刻，刷新成绩不会改它）
     const at = (it.update_time || '').replace('T', ' ').slice(0, 19);
     return `<div class="row" style="justify-content:space-between;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--line)">
@@ -693,12 +868,19 @@ function viewQuizPaper(p) {
     : '<span class="tag tag-accent">待答题</span>'];
   if (manual) tags.push(`<span class="tag tag-err">${manual} 题需人工</span>`);
 
-  const body = qs.length
-    ? qs.map((q, i) => viewQuizQuestion(p, q, i)).join('')
-    : `<div class="empty" style="padding:var(--s5) 0">
-         ${esc(p.error_message || '这份卷子没解析出题目')}
-         <span class="hint">抓到的原始页面存在 app/quiz-dump/ 下</span>
-       </div>`;
+  // 「仅显示需人工」过滤：题多时快速定位 AI 没把握的题
+  const manualOnly = !!(S.ui && S.ui.quizManualOnly) && manual > 0;
+  const shown = manualOnly
+    ? qs.map((q, i) => ({ q, i })).filter(x => x.q.manual)
+    : qs.map((q, i) => ({ q, i }));
+  const body = shown.length
+    ? shown.map(({ q, i }) => viewQuizQuestion(p, q, i)).join('')
+    : (qs.length
+        ? `<div class="empty" style="padding:var(--s5) 0">这份卷子没有需人工确认的题</div>`
+        : `<div class="empty" style="padding:var(--s5) 0">
+             ${esc(p.error_message || '这份卷子没解析出题目')}
+             <span class="hint">抓到的原始页面存在 app/quiz-dump/ 下</span>
+           </div>`);
 
   const ops = qs.length
     ? `<div class="qz-actions" style="margin-top:var(--s4)">
@@ -718,7 +900,11 @@ function viewQuizPaper(p) {
   return `<div class="panel qz-paper" data-pid="${p.id}">
     <div class="panel-head">
       <span class="panel-title">${esc(p.course_name || '—')} · ${esc(p.title || '章节测验')}</span>
-      <span class="row" style="gap:var(--s1)">${tags.join('')}</span>
+      <span class="row" style="gap:var(--s1)">
+        ${manual ? `<button class="btn btn-ghost btn-sm" data-act="quiz-manual-toggle">
+          ${manualOnly ? '显示全部题' : '仅看需人工'}</button>` : ''}
+        ${tags.join('')}
+      </span>
     </div>
     ${body}
     ${ops}
@@ -890,7 +1076,7 @@ async function doQuizSkip(pid) {
 
 /* ---------------- AI 配置（设置页） ---------------- */
 
-// 策略说明。键必须和后端 QuizMode 的取值一致 —— 这边只负责写进
+// 策略说明。键必须和 QuizMode 的取值一致 —— 这边只负责写进
 // app/ai-config.json，真正执行的是 Java 那边。
 const QUIZ_MODE_DESC = {
   confirm: '抓到题、AI 出完答案就挂到「答题」，你逐题看过再点提交。最稳，但得有人盯着。',
@@ -913,17 +1099,17 @@ function renderQuizModeDesc() {
 const AI_DRAFT_KEY = 'sas-ai-draft';
 const AI_FIELDS = ['ai-base-url', 'ai-model', 'ai-key', 'ai-timeout', 'ai-answer-mode'];
 
-function readAiDraft() {
-  try { return JSON.parse(localStorage.getItem(AI_DRAFT_KEY) || 'null'); } catch (e) { return null; }
-}
+// API Key 不写进 localStorage（明文落盘有风险）——只放内存，切页不丢，关窗即清。
+// 旧版本留在 localStorage 里的明文草稿顺手删掉。
+let _aiDraftMem = null;
+try { localStorage.removeItem(AI_DRAFT_KEY); } catch (e) { /* 忽略 */ }
+function readAiDraft() { return _aiDraftMem; }
 function writeAiDraft() {
   const el = $('#ai-base-url');
   if (!el) return;
-  try { localStorage.setItem(AI_DRAFT_KEY, JSON.stringify(collectAiConfig())); } catch (e) { /* 隐私模式写不进去就算了 */ }
+  _aiDraftMem = collectAiConfig();
 }
-function clearAiDraft() {
-  try { localStorage.removeItem(AI_DRAFT_KEY); } catch (e) { /* 同上 */ }
-}
+function clearAiDraft() { _aiDraftMem = null; }
 function aiFormFocused() {
   const a = document.activeElement;
   return !!(a && a.id && AI_FIELDS.indexOf(a.id) >= 0);
@@ -1025,27 +1211,21 @@ async function doTestAiConfig() {
 
 /* ---------------- 日志 ---------------- */
 function viewLogsShell() {
-  return `<div class="view-inner">
-    <div class="panel">
-      <div class="panel-head">
-        <span class="panel-title">后端日志</span>
-        <span class="faint" style="font-size:var(--t-xs)" id="log-count"></span>
-      </div>
-      <div class="log-toolbar">
-        <input class="field" id="log-filter" placeholder="过滤关键词（课程名 / 任务名 / 关键词）"
-               value="${esc(S.logFilter)}">
-        <label class="row" style="gap:6px;font-size:var(--t-sm);color:var(--fg-1)">
-          <input type="checkbox" id="log-only-err" ${S.logOnlyErr ? 'checked' : ''}
-                 style="accent-color:var(--err)">只看告警
-        </label>
-        <label class="row" style="gap:6px;font-size:var(--t-sm);color:var(--fg-1)">
-          <input type="checkbox" id="log-auto" ${S.logAutoScroll ? 'checked' : ''}
-                 style="accent-color:var(--accent)">自动滚动
-        </label>
-      </div>
-      <div class="log-box" id="log-box"></div>
+  return `
+    <div class="log-toolbar">
+      <input class="field" id="log-filter" placeholder="过滤关键词（课程名 / 任务名 / 关键词）"
+             value="${esc(S.logFilter)}">
+      <label class="row" style="gap:6px;font-size:var(--t-sm);color:var(--fg-1)">
+        <input type="checkbox" id="log-only-err" ${S.logOnlyErr ? 'checked' : ''}
+               style="accent-color:var(--err)">只看告警
+      </label>
+      <label class="row" style="gap:6px;font-size:var(--t-sm);color:var(--fg-1)">
+        <input type="checkbox" id="log-auto" ${S.logAutoScroll ? 'checked' : ''}
+               style="accent-color:var(--accent)">自动滚动
+      </label>
+      <span class="faint mono" style="font-size:var(--t-xs);margin-left:auto" id="log-count"></span>
     </div>
-  </div>`;
+    <div class="log-box" id="log-box"></div>`;
 }
 
 function renderLogs(d, incremental) {
@@ -1167,7 +1347,7 @@ function renderUpdate(d) {
     html += `<div class="update-actions">`;
     if (info.client_asset) {
       html += `<button class="btn btn-primary" data-act="update-apply" data-mode="client"
-        title="只替换客户端代码文件，后端与正在刷的课不受影响">
+        title="只替换客户端代码文件，正在刷的课不受影响">
         更新客户端（约 ${esc(fmtBytes(info.client_asset.size))}）</button>`;
     }
     if (info.setup_asset) {
@@ -1181,8 +1361,8 @@ function renderUpdate(d) {
     }
     html += `</div>
     <div class="update-hint">
-      「更新客户端」只覆盖 client/ 下的代码，后端 jar 和正在刷的课完全不受影响；
-      「完整安装包」会更新全部组件，安装过程中刷课暂停约一分钟，装完回界面点「启动服务」即可。
+      「更新客户端」只覆盖 client/ 下的代码，正在刷的课完全不受影响；
+      「完整安装包」会更新全部组件，安装过程中刷课暂停约一分钟，装完即可自动继续刷课。
     </div>`;
   }
 
@@ -1204,7 +1384,7 @@ function renderUpdate(d) {
 
 /* ---------------- 任务点详情 ---------------- */
 
-// 后端 /api/points 是「异步扫描」：首次调用只触发扫描并立刻返回
+// /api/points 是「异步扫描」：首次调用只触发扫描并立刻返回
 // scanning=true，之后轮询拿 scannedChapters/totalChapters 画进度。
 // 一门课几十上百章，全量扫要 1~2 分钟，所以必须给用户看得见的进度。
 let pointsToken = 0;
@@ -1212,7 +1392,13 @@ let pointsToken = 0;
 async function showPoints(courseId, courseName, force) {
   pointsToken++;
   const myToken = pointsToken;
-  openModal(courseName || '任务点', pointsLoadingHtml(0, 0, force));
+  const cached = S.points[courseId];
+  // 有缓存就先秒开显示，后台再静默刷新；没缓存才显示扫描进度
+  if (cached && cached.data && !force) {
+    renderPoints(cached.data, courseId, courseName, true);
+  } else {
+    openModal(courseName || '任务点', pointsLoadingHtml(0, 0, force));
+  }
   await pollPoints(courseId, courseName, !!force, myToken);
 }
 
@@ -1247,10 +1433,18 @@ async function pollPoints(courseId, courseName, force, myToken) {
     return;
   }
   if (d.scanning) {
-    $('#modal-body').innerHTML = pointsLoadingHtml(d.scannedChapters || 0, d.totalChapters || 0, true);
+    // 有缓存时不要覆盖成 loading（用户已经在看旧数据了），只更新页脚提示
+    const cached = S.points[courseId];
+    if (cached && cached.data) {
+      const foot = $('#points-foot');
+      if (foot) foot.textContent = `后台刷新中 · 已扫 ${d.scannedChapters || 0}/${d.totalChapters || 0} 章`;
+    } else {
+      $('#modal-body').innerHTML = pointsLoadingHtml(d.scannedChapters || 0, d.totalChapters || 0, true);
+    }
     setTimeout(() => pollPoints(courseId, courseName, false, myToken), 1200);
     return;
   }
+  S.points[courseId] = { data: d, at: Date.now() };
   renderPoints(d, courseId, courseName);
 }
 
@@ -1262,7 +1456,7 @@ function pointsErrorHtml(msg, courseId, courseName) {
     </div>`;
 }
 
-function renderPoints(d, courseId, courseName) {
+function renderPoints(d, courseId, courseName, fromCache) {
   const jobs = d.jobs || [];
   if (!jobs.length) {
     $('#modal-body').innerHTML = `<div class="empty">
@@ -1291,7 +1485,10 @@ function renderPoints(d, courseId, courseName) {
     <span class="faint mono" style="font-size:var(--t-xs)">已扫 ${d.scannedChapters}/${d.totalChapters} 章</span>
     <button class="btn btn-sm" style="margin-left:auto" data-act="points-refresh"
       data-id="${esc(courseId)}" data-name="${esc(courseName)}">重新扫描</button>
-  </div>`;
+  </div>
+  <div id="points-foot" class="faint" style="font-size:var(--t-xs);margin-top:var(--s2)">${
+    fromCache ? '显示上次结果，后台正在刷新…' : ''
+  }</div>`;
 
   for (const [chapter, list] of groups) {
     const chDone = list.filter(j => j.passed).length;
@@ -1328,7 +1525,7 @@ function renderPoints(d, courseId, courseName) {
 /* ---------------- 动作 ---------------- */
 async function doStart() {
   S.busy = true;
-  toast('正在启动 MySQL 与后端…');
+  toast('正在启动刷课引擎…');
   const r = await api('/api/service/start', { method: 'POST' });
   if (r.ok && (!r.result || r.result === 'ready' || r.result === 'already')) {
     toast((r.messages || []).join(' ｜ ') || '已启动', 'ok');
@@ -1346,7 +1543,7 @@ async function doStart() {
 }
 
 async function doStop() {
-  if (!confirm('确定要停止后端和 MySQL 吗？\n正在刷的任务会被中断。')) return;
+  if (!confirm('确定要暂停刷课引擎吗？\n当前视频会被中断，但断点会保留。')) return;
   S.busy = true;
   toast('正在停止…');
   const r = await api('/api/service/stop', { method: 'POST' });
@@ -1379,12 +1576,14 @@ async function doEnroll() {
   const picked = Array.from(S.enroll.picked);
   if (!picked.length) { toast('先勾选课程', 'err'); return; }
   const map = new Map((S.enroll.courses || []).map(c => [String(c.courseId), c]));
-  let ok = 0, fail = 0;
-  for (const cid of picked) {
+  const courses = picked.map(cid => {
     const c = map.get(cid) || {};
-    const r = await api('/api/enroll', { method: 'POST', body: { courseId: cid, courseName: c.title || '' } });
-    if (r.ok) ok++; else fail++;
-  }
+    return { courseId: cid, courseName: c.title || '' };
+  });
+  // 一次批量提交：只重新扫描一次队列，不再 N 门课 N 次全表重扫
+  const r = await api('/api/enroll', { method: 'POST', body: { courses } });
+  const ok = r.added || (r.ok ? courses.length : 0);
+  const fail = (r.failed || []).length;
   toast(`加入队列：成功 ${ok} 门${fail ? `，失败 ${fail} 门` : ''}`, fail ? 'err' : 'ok');
   S.enroll.picked = new Set();
   if (S.view === 'enroll') render();
@@ -1398,13 +1597,31 @@ async function doRemove(id, name) {
   poll();
 }
 
-async function doPriority(id, cur) {
-  const v = prompt('设置优先级（1 = 最高）：', cur || 1);
-  if (v === null) return;
-  const n = parseInt(v, 10);
+async function doPriority(id, cur, delta) {
+  // 点按钮直接 +1/-1 循环（1~10），不再弹 prompt 打断操作。
+  // delta 缺省时兼容旧调用：仍弹 prompt（保留给可能的外部入口）。
+  let n;
+  if (delta === undefined) {
+    const v = prompt('设置优先级（1 = 最高）：', cur || 1);
+    if (v === null) return;
+    n = parseInt(v, 10);
+  } else {
+    n = (parseInt(cur, 10) || 1) + delta;
+    if (n > 10) n = 1;
+    if (n < 1) n = 10;
+  }
   if (!n || n < 1 || n > 10) { toast('优先级要在 1~10 之间', 'err'); return; }
   const r = await api('/api/course/' + encodeURIComponent(id), { method: 'PATCH', body: { priority: n } });
-  toast(r.ok ? '优先级已更新（下一次排队生效）' : (r.error || '操作失败'), r.ok ? 'ok' : 'err');
+  toast(r.ok ? `优先级 → ${n}（下一次排队生效）` : (r.error || '操作失败'), r.ok ? 'ok' : 'err');
+  poll();
+}
+
+async function doSwitchCourse(id, name) {
+  if (!confirm(`立即切换到「${name}」？\n当前视频会被中断，但断点会保留。`)) return;
+  const r = await api('/api/course/' + encodeURIComponent(id), {
+    method: 'PATCH', body: { switch: true }
+  });
+  toast(r.ok ? `已切换到「${name}」` : (r.error || '切换失败'), r.ok ? 'ok' : 'err');
   poll();
 }
 
@@ -1421,7 +1638,7 @@ function collectSettings() {
   };
 }
 
-/* 防休眠开关：客户端本地行为，改完立即生效，不用重启后端 */
+/* 防休眠开关：客户端本地行为，改完立即生效 */
 async function toggleKeepAwake(el) {
   const on = !!el.checked;
   const r = await api('/api/settings', { method: 'POST', body: { keep_awake: on } });
@@ -1449,7 +1666,7 @@ async function doUpdateCheck() {
 
 async function doUpdateApply(mode) {
   const desc = mode === 'client'
-    ? '只更新客户端代码（几百 KB），后端和正在刷的课不受影响'
+    ? '只更新客户端代码（几百 KB），正在刷的课不受影响'
     : '下载完整安装包并覆盖安装（百 MB 级），安装期间刷课会暂停约一分钟';
   if (!confirm('确定现在安装更新吗？\n\n' + desc +
                '\n\n下载并校验通过后，客户端会自动重启。')) return;
@@ -1461,15 +1678,18 @@ async function doUpdateApply(mode) {
 
 /* ---------------- 事件 ---------------- */
 document.addEventListener('click', async (e) => {
-  const tab = e.target.closest('.tab');
+  const tab = e.target.closest('.side-tab');
   if (tab) {
     S.view = tab.dataset.view;
     location.hash = S.view;
-    $$('.tab').forEach(t => t.classList.toggle('is-active', t === tab));
+    $$('.side-tab').forEach(t => t.classList.toggle('is-active', t === tab));
+    if (S.data) renderTopbar(S.data);
     render();
     return;
   }
-  if (e.target.id === 'modal-close' || e.target.id === 'modal') { closeModal(); return; }
+  // 用 closest 兼容点到 SVG 图标内部（e.target 会是 path，id 为空）
+  if (e.target.closest('#modal-close') ||
+      (e.target.id === 'modal')) { closeModal(); return; }
 
   const el = e.target.closest('[data-act]');
   if (!el) return;
@@ -1478,8 +1698,18 @@ document.addEventListener('click', async (e) => {
   if (act === 'points') return showPoints(el.dataset.id, el.dataset.name);
   if (act === 'points-refresh') return showPoints(el.dataset.id, el.dataset.name, true);
   if (act === 'del') return doRemove(el.dataset.id, el.dataset.name);
-  if (act === 'prio') return doPriority(el.dataset.id, el.dataset.prio);
+  if (act === 'prio') return doPriority(el.dataset.id, el.dataset.prio,
+    el.dataset.delta === undefined ? undefined : parseInt(el.dataset.delta, 10));
   if (act === 'row-reset') return doRowReset();
+  if (act === 'switch-course') return doSwitchCourse(el.dataset.id, el.dataset.name);
+  if (act === 'nav') { location.hash = el.dataset.view; return; }
+  if (act === 'toggle-done') { S.ui.showDone = !S.ui.showDone; return render(); }
+  if (act === 'quiz-manual-toggle') { S.ui.quizManualOnly = !S.ui.quizManualOnly; return render(); }
+  if (act === 'pick-all' || act === 'pick-none') {
+    S.enroll.picked = new Set(act === 'pick-all'
+      ? (S.enroll.courses || []).map(c => String(c.courseId)) : []);
+    return render();
+  }
   if (act === 'login') return doLogin();
   if (act === 'enroll') return doEnroll();
   if (act === 'save-settings') return doSaveSettings();
@@ -1493,7 +1723,7 @@ document.addEventListener('click', async (e) => {
     if (!q) return;
     const letter = el.dataset.letter;
     if (q.type === 'multiple') {
-      // 多选是开关：再点一次取消，最后按字母序拼起来交给后端
+      // 多选是开关：再点一次取消，最后按字母序拼起来交给服务端
       const picked = String(quizAnswer(pid, q)).toUpperCase()
         .split('').filter(c => /[A-Z]/.test(c));
       const i = picked.indexOf(letter);
@@ -1552,29 +1782,26 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeModal();
 });
 
-$('#btn-start').addEventListener('click', doStart);
-$('#btn-stop').addEventListener('click', doStop);
-$('#btn-rescan').addEventListener('click', async () => {
-  const r = await api('/api/queue/rescan', { method: 'POST' });
-  toast((r.messages || [r.error]).join(' ｜ '), r.ok ? 'ok' : 'err');
-  poll();
-});
 $('#btn-reset').addEventListener('click', async () => {
   const r = await api('/api/queue/reset', { method: 'POST' });
   toast((r.messages || [r.error]).join(' ｜ '), r.ok ? 'ok' : 'err');
   poll();
 });
-$('#btn-open').addEventListener('click', () => {
-  window.open('http://localhost:3030/', '_blank');
+$('#btn-toggle-engine').addEventListener('click', async () => {
+  const running = !!(S.data && S.data.services && S.data.services.engine);
+  const r = await api(running ? '/api/service/stop' : '/api/service/start', { method: 'POST' });
+  toast((r.messages || [r.error]).join(' ｜ '), r.ok ? 'ok' : 'err');
+  poll();
 });
 
 /* ---------------- 启动 ---------------- */
-const VIEWS = ['overview', 'courses', 'quiz', 'enroll', 'settings', 'logs'];
+const VIEWS = ['overview', 'courses', 'quiz', 'enroll', 'settings'];
 function applyHash() {
   const v = (location.hash || '').replace('#', '');
   if (VIEWS.includes(v) && v !== S.view) {
     S.view = v;
-    $$('.tab').forEach(t => t.classList.toggle('is-active', t.dataset.view === v));
+    $$('.side-tab').forEach(t => t.classList.toggle('is-active', t.dataset.view === v));
+    if (S.data) renderTopbar(S.data);
     render();
   }
 }

@@ -1,7 +1,6 @@
 package com.tihai.utils;
 
 import com.alibaba.nacos.api.exception.NacosException;
-import com.tihai.service.nacos.NacosInstanceService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.context.ApplicationContext;
@@ -20,22 +19,16 @@ import java.net.InetAddress;
 @SuppressWarnings("all")
 public class ServerInfoUtil {
 
-    @Autowired(required = false)
-    private NacosInstanceService nacosInstanceService;
-
     @Autowired
     private ApplicationContext applicationContext;
 
     /**
-     * 获取当前服务信息
+     * 获取当前服务信息。单机版不需要注册中心，直接返回本机地址。
+     * 保留 throws 声明是为了兼容调用方（它们把 NacosException 当通用异常用）。
      * @return ip:port
-     * @throws NacosException nacos异常
      */
-
     public String getCurrentServerInstance() throws NacosException {
-        return (nacosInstanceService != null)
-                ? nacosInstanceService.getInstanceId()
-                : this.getServerAddress();
+        return this.getServerAddress();
     }
 
     /**

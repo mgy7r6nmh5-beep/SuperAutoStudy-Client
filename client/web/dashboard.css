@@ -1,0 +1,179 @@
+/* ============================================================
+   仪表盘风格 — 深色专业侧边栏布局
+   核心：一眼看清「正在刷什么、刷到哪、还要多久」
+   ============================================================ */
+
+/* ---------- 应用骨架 ---------- */
+.app-shell{display:flex; min-height:100vh}
+
+/* ---------- 左侧栏 ---------- */
+.sidebar{
+  width:220px; flex:none; position:sticky; top:0; height:100vh;
+  background:var(--bg-1); border-right:1px solid var(--line);
+  display:flex; flex-direction:column; padding:20px 14px 16px;
+}
+.sidebar-brand{display:flex; align-items:center; gap:11px; padding:0 8px 22px}
+.brand-mark{width:36px; height:36px; border-radius:10px; flex:none;
+  background:var(--accent-dim); color:var(--accent);
+  display:flex; align-items:center; justify-content:center}
+.brand-title{font-size:14px; font-weight:650; letter-spacing:.01em; color:var(--fg-0)}
+.brand-ver{font-size:10px; color:var(--fg-2); margin-top:1px; font-family:var(--font-mono)}
+
+/* 侧栏导航 */
+.side-nav{display:flex; flex-direction:column; gap:3px; flex:1}
+.side-tab{
+  display:flex; align-items:center; gap:11px; width:100%;
+  padding:10px 12px; font-size:13px; text-align:left;
+  color:var(--fg-1); background:transparent; border:0; border-radius:9px;
+  cursor:pointer; position:relative;
+  transition:background var(--dur) var(--ease),color var(--dur) var(--ease);
+}
+.side-tab svg{width:17px; height:17px; flex:none; opacity:.8}
+.side-tab:hover{background:var(--bg-2); color:var(--fg-0)}
+.side-tab.is-active{background:var(--accent-dim); color:var(--accent); font-weight:500}
+.side-tab.is-active::before{content:''; position:absolute; left:0; top:10px; bottom:10px;
+  width:2px; background:var(--accent); border-radius:0 2px 2px 0}
+.side-tab .tab-dot{position:absolute; right:12px}
+
+/* 侧栏底部 */
+.sidebar-bottom{margin-top:auto; padding-top:14px; border-top:1px solid var(--line)}
+.engine-card{
+  background:var(--bg-2); border:1px solid var(--line); border-radius:10px;
+  padding:11px 12px; margin-bottom:12px;
+}
+.engine-row{display:flex; align-items:center; gap:8px}
+.engine-dot{width:8px; height:8px; border-radius:50%; background:var(--fg-2); flex:none}
+.engine-dot.on{background:var(--ok); box-shadow:0 0 8px var(--ok)}
+.engine-dot.off{background:var(--err)}
+.engine-name{font-size:12px; font-weight:500; color:var(--fg-0)}
+.engine-state{margin-left:auto; font-size:10px; color:var(--fg-2); font-family:var(--font-mono)}
+.engine-detail{font-size:10px; color:var(--fg-2); margin-top:6px; line-height:1.5;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.side-account{font-size:11px; color:var(--fg-2); padding:0 4px 10px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.side-account b{color:var(--fg-1); font-weight:500}
+.side-actions{display:flex; gap:6px}
+.side-actions .btn{flex:1; font-size:11px; min-height:28px}
+
+/* ---------- 主区域 ---------- */
+.main-area{flex:1; min-width:0; display:flex; flex-direction:column}
+.main-topbar{
+  height:52px; flex:none; display:flex; align-items:center; justify-content:space-between;
+  padding:0 24px; background:var(--bg-1); border-bottom:1px solid var(--line);
+  position:sticky; top:0; z-index:10;
+}
+.crumb{font-size:13px; font-weight:600; color:var(--fg-0)}
+.topbar-right{display:flex; align-items:center; gap:8px; font-size:11px; color:var(--fg-2)}
+.topbar-pill{padding:4px 10px; background:var(--bg-2); border:1px solid var(--line);
+  border-radius:99px; font-family:var(--font-mono)}
+
+/* ---------- 核心：当前任务大卡片 ---------- */
+.hero{
+  position:relative; overflow:hidden;
+  background:linear-gradient(135deg,var(--bg-1),var(--bg-2));
+  border:1px solid var(--line-strong); border-radius:14px;
+  padding:24px 28px; margin-bottom:20px;
+  display:grid; grid-template-columns:1fr auto; gap:28px; align-items:center;
+}
+.hero::before{
+  content:''; position:absolute; inset:0;
+  background:radial-gradient(circle at 85% 20%,var(--accent-dim),transparent 55%);
+  pointer-events:none;
+}
+.hero-label{font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--accent); font-weight:600; margin-bottom:10px; display:flex; align-items:center; gap:8px}
+.hero-label .live-dot{width:7px; height:7px; border-radius:50%; background:var(--accent);
+  box-shadow:0 0 0 4px var(--accent-dim); animation:pulse 1.8s infinite}
+.hero-course{font-size:19px; font-weight:600; color:var(--fg-0); margin-bottom:6px; line-height:1.35}
+.hero-job{font-size:14px; color:var(--fg-1); margin-bottom:20px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:720px}
+.hero-metrics{display:flex; gap:28px; flex-wrap:wrap}
+.hero-metric{min-width:92px}
+.hero-metric .k{font-size:11px; color:var(--fg-2); letter-spacing:.05em; margin-bottom:3px}
+.hero-metric .v{font-family:var(--font-mono); font-size:17px; font-weight:600;
+  color:var(--fg-0); font-variant-numeric:tabular-nums}
+.hero-metric .v small{font-size:12px; color:var(--fg-2); font-weight:400}
+
+/* 进度环 */
+.ring-wrap{position:relative; width:132px; height:132px; flex:none}
+.ring{width:132px; height:132px; transform:rotate(-90deg)}
+.ring-bg{fill:none; stroke:var(--bg-3); stroke-width:9}
+.ring-fg{fill:none; stroke:var(--accent); stroke-width:9; stroke-linecap:round;
+  transition:stroke-dashoffset 600ms var(--ease)}
+.ring-center{position:absolute; inset:0; display:flex; flex-direction:column;
+  align-items:center; justify-content:center}
+.ring-pct{font-family:var(--font-mono); font-size:26px; font-weight:700; color:var(--fg-0); line-height:1}
+.ring-sub{font-size:10px; color:var(--fg-2); margin-top:4px}
+
+/* 空闲态 */
+.hero.idle{grid-template-columns:1fr; text-align:center; padding:36px}
+.hero.idle .hero-label{justify-content:center}
+.hero.idle .hero-course{font-size:16px; color:var(--fg-1)}
+
+/* ---------- 统计条 ---------- */
+.stats-row{display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:20px}
+.stat-card{background:var(--bg-1); border:1px solid var(--line); border-radius:10px;
+  padding:14px 18px; display:flex; align-items:center; gap:14px}
+.stat-icon{width:38px; height:38px; border-radius:9px; display:flex; align-items:center;
+  justify-content:center; flex:none; font-size:17px; font-weight:600}
+.stat-icon.run{background:var(--accent-dim); color:var(--accent)}
+.stat-icon.done{background:var(--ok-dim); color:var(--ok)}
+.stat-icon.pending{background:var(--info-dim); color:var(--info)}
+.stat-icon.failed{background:var(--err-dim); color:var(--err)}
+.stat-num{font-family:var(--font-mono); font-size:22px; font-weight:700; line-height:1.1}
+.stat-label{font-size:11px; color:var(--fg-2); margin-top:2px}
+
+/* ---------- 两栏布局 ---------- */
+.dash-grid{display:grid; grid-template-columns:1.35fr 1fr; gap:16px; align-items:start}
+.dash-panel{background:var(--bg-1); border:1px solid var(--line); border-radius:12px; overflow:hidden}
+.dash-panel>.panel-head{padding:14px 18px; margin:0; border-bottom:1px solid var(--line)}
+.dash-panel .panel-body{padding:6px 18px 16px}
+
+/* 课程行：紧凑专业 */
+.dash-course{display:grid; grid-template-columns:1fr auto; gap:8px 14px;
+  padding:12px 0; border-bottom:1px solid var(--line)}
+.dash-course:last-child{border-bottom:0}
+.dash-course-main{min-width:0}
+.dash-course-name{font-size:13px; font-weight:500; color:var(--fg-0);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.dash-course-sub{font-size:11px; color:var(--fg-2); margin-top:3px; font-family:var(--font-mono)}
+.dash-course-status{text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:6px}
+.dash-course-bar{grid-column:1/-1; height:4px; background:var(--bg-3); border-radius:99px; overflow:hidden}
+.dash-course-bar i{display:block; height:100%; background:var(--accent); border-radius:99px;
+  transition:width 400ms var(--ease)}
+.dash-course-bar.ok i{background:var(--ok)}
+.dash-course-bar.err i{background:var(--err)}
+.dash-course-ops{grid-column:1/-1; display:flex; gap:6px; flex-wrap:wrap}
+.dash-course-ops .btn{min-height:26px; padding:3px 9px; font-size:12px}
+
+/* 最近完成行 */
+.recent-row{display:flex; align-items:center; gap:10px; padding:9px 0;
+  border-bottom:1px solid var(--line); font-size:12px}
+.recent-row:last-child{border-bottom:0}
+.recent-mark{width:18px; height:18px; border-radius:50%; flex:none;
+  display:flex; align-items:center; justify-content:center; font-size:11px}
+.recent-mark.ok{background:var(--ok-dim); color:var(--ok)}
+.recent-mark.no{background:var(--err-dim); color:var(--err)}
+.recent-name{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fg-1)}
+
+/* 空状态 */
+.dash-empty{padding:28px 12px; text-align:center; color:var(--fg-2); font-size:13px}
+
+@media(max-width:1000px){
+  .sidebar{width:64px; padding:16px 8px}
+  .brand-title,.brand-ver,.side-tab span,.engine-card,.side-account,.side-actions{display:none}
+  .side-tab{justify-content:center; padding:11px}
+  .side-tab svg{width:19px;height:19px}
+  .dash-grid{grid-template-columns:1fr}
+  .stats-row{grid-template-columns:repeat(2,1fr)}
+  .hero{grid-template-columns:1fr}
+  .ring-wrap{justify-self:center}
+}
+
+/* ---------- 覆盖老样式，统一紧凑布局 ---------- */
+.view-inner{gap:16px}
+.stats-row{margin-bottom:0}
+.hero{margin-bottom:0}
+.dash-panel .panel-body{padding:4px 18px 14px}
+.panel-head{padding-bottom:12px}
+.modal-box{max-height:88vh}

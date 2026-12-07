@@ -81,3 +81,4 @@ tools/
 Thumbs.db
 Desktop.ini
 .DS_Store
+client/data.db

@@ -325,6 +325,18 @@ body {
   gap: var(--s2); padding: var(--s7) var(--s4); color: var(--fg-2); font-size: var(--t-sm);
 }
 
+/* ---------------- 设置页日志折叠区 ---------------- */
+.log-fold > summary { list-style: none; }
+.log-fold > summary::-webkit-details-marker { display: none; }
+.log-fold > summary::after { content: '▾'; margin-left: auto; color: var(--fg-3); }
+.log-fold:not([open]) > summary::after { content: '▸'; }
+
+/* ---------------- 优先级微调 ---------------- */
+.prio-ctl { display: inline-flex; align-items: center; gap: 2px; }
+.prio-ctl .btn-icon { min-width: 24px; padding: 2px 6px; font-size: var(--t-sm); }
+.prio-val { min-width: 18px; text-align: center; font-family: var(--font-mono);
+            font-size: var(--t-sm); color: var(--fg-1); }
+
 /* ---------------- 小屏 ---------------- */
 @media (max-width: 900px) {
   .course-row { grid-template-columns: 1fr; gap: var(--s2); }

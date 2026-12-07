@@ -6,41 +6,79 @@
 <title>SuperAutoStudy</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="dashboard.css">
 </head>
 <body>
 
-<header class="topbar">
-  <div class="brand">
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H19v14H6.5A2.5 2.5 0 0 0 4 20.5z"/>
-      <path d="M4 6.5v14"/><path d="M8.5 8.5h7M8.5 12h5"/>
-    </svg>
-    <span class="brand-name">SuperAutoStudy</span>
-    <span class="brand-sub">控制台</span>
+<div class="app-shell">
+
+  <!-- 左侧导航 -->
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H19v14H6.5A2.5 2.5 0 0 0 4 20.5z"/>
+          <path d="M4 6.5v14"/><path d="M8.5 8.5h7M8.5 12h5"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">SuperAutoStudy</div>
+        <div class="brand-ver">本地版 · v1.0.22</div>
+      </div>
+    </div>
+
+    <nav class="side-nav" id="tabs">
+      <button class="side-tab is-active" data-view="overview">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span>总览</span>
+      </button>
+      <button class="side-tab" data-view="courses">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14"/><path d="M4 19a2 2 0 0 0 2 2h14"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+        <span>课程队列</span>
+      </button>
+      <button class="side-tab" data-view="quiz">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span>答题</span>
+        <span class="tab-dot" id="quiz-badge" hidden></span>
+      </button>
+      <button class="side-tab" data-view="enroll">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+        <span>登录 / 选课</span>
+      </button>
+      <button class="side-tab" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-bottom">
+      <div class="engine-card" id="engine-card">
+        <div class="engine-row">
+          <span class="engine-dot" id="engine-dot"></span>
+          <span class="engine-name">刷课引擎</span>
+          <span class="engine-state" id="engine-state">—</span>
+        </div>
+        <div class="engine-detail" id="engine-detail">等待连接…</div>
+      </div>
+      <div class="side-account" id="side-account"></div>
+      <div class="side-actions">
+        <button class="btn btn-ghost btn-sm" id="btn-reset" title="把中断/失败的任务捞回待处理">续刷 / 重试</button>
+        <button class="btn btn-ghost btn-sm" id="btn-toggle-engine">暂停引擎</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 主区域 -->
+  <div class="main-area">
+    <header class="main-topbar">
+      <div class="topbar-left"><span class="crumb" id="crumb">总览</span></div>
+      <div class="topbar-right" id="topbar-status"></div>
+    </header>
+    <main id="view" class="view"></main>
   </div>
 
-  <div class="svc" id="svc"></div>
-
-  <div class="topbar-actions">
-    <button class="btn btn-ghost" id="btn-open" title="在浏览器中打开后端页面">打开网页</button>
-    <button class="btn" id="btn-rescan" title="让后端重新扫描待处理任务">重扫队列</button>
-    <button class="btn" id="btn-reset" title="把中断/失败的任务捞回待处理">续刷 / 重试</button>
-    <button class="btn btn-primary" id="btn-start">启动服务</button>
-    <button class="btn btn-danger" id="btn-stop">停止服务</button>
-  </div>
-</header>
-
-<nav class="tabs" id="tabs">
-  <button class="tab is-active" data-view="overview">总览</button>
-  <button class="tab" data-view="courses">课程队列</button>
-  <button class="tab" data-view="quiz">答题<span class="tab-dot" id="quiz-badge" hidden></span></button>
-  <button class="tab" data-view="enroll">登录 / 选课</button>
-  <button class="tab" data-view="settings">设置</button>
-  <button class="tab" data-view="logs">日志</button>
-</nav>
-
-<main id="view" class="view"></main>
+</div>
 
 <div id="toast" class="toast" hidden></div>
 <div id="modal" class="modal hidden">
