@@ -125,6 +125,16 @@
 - 未安装时 `/api/ocr/status` 返回 `available: false`，界面按钮可点
 - 安装后 `available: true`，识别链路 `ocr_mini.get_ocr()` 正常加载模型
 - 组件包 1508 个文件，SHA256 与下载器里写死的常量一致
+- 实测走通：官方源读超时 → 自动换 `ghfast.top` → 42 MB 下完 → 校验通过 → 解压 → 模型可推理
+
+### 不想联网也能装
+
+直接下 `SuperAutoStudy-ocr-1.0.23.zip`，解压到安装目录：
+
+- 根目录的 `ocr_mini.py` / `_ocr_charset.py` / `_ocr_model.onnx` → `client\`
+- `site-packages\` 里的东西 → `python\Lib\site-packages\`
+
+重启客户端即可，设置页会显示「已安装 · 可用」。
 
 ---
 
@@ -149,9 +159,9 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---|---|
-| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `8440f54f20997e959063184734dd2ad014e3408763b593906deb97dc8ffa9799` |
-| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `329245298fbcaf919c5b196fb9fdac59ffda0ed6f260df23906f6934689ec292` |
-| `SuperAutoStudy-client-1.0.23.zip` | 813.1 KB | `366acfe4cd4fcca83994b3c974c34d5e5959e00b1679b66442ef5fd5bc4b548a` |
+| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `e9dfb11e9a656a43be18a4e8246c3770442022def38ec3ac310aa9e9af18b396` |
+| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `c7fc25f7bbf4d917f97b8762e36cfef858c92b7ee1a9bf309a4add0cd08aebd6` |
+| `SuperAutoStudy-client-1.0.23.zip` | 813.1 KB | `40550e4f38f33b29f4859709c8f3c9eaee99101412d1c6a0601e9d6db151af47` |
 | `SuperAutoStudy-ocr-1.0.23.zip` | 42.4 MB | `098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e` |
 
 便携包与安装包内容一致（自带 Python 3.13 运行时，846 个文件），

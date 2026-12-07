@@ -201,7 +201,7 @@ class NetClient:
                 text = smart_decode(raw)
                 self._cookies([v for k, v in r.getheaders() if k.lower() == "set-cookie"])
                 if r.status == 202 or "9010" in text[:2000]:
-                    # 命中 9010：先尝试自动过验证码（装了 ddddocr 才有效），
+                    # 命中 9010：先尝试自动过验证码（设置页装了识别组件才有效），
                     # 过了就重试本次请求；没过或没装则进入退避。
                     if attempt < 2 and not getattr(self, "_captcha_tried", False):
                         self._captcha_tried = True

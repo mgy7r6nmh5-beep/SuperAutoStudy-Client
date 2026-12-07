@@ -37,8 +37,9 @@ _lock = threading.Lock()
 def is_installed():
     """检测 OCR 组件是否可用（代码 + 模型 + 运行时都在）。"""
     try:
-        if not os.path.exists(os.path.join(BASE_DIR, "_ocr_model.onnx")):
-            return False
+        for fn in ("ocr_mini.py", "_ocr_charset.py", "_ocr_model.onnx"):
+            if not os.path.exists(os.path.join(BASE_DIR, fn)):
+                return False
         if not os.path.exists(os.path.join(SITE_PACKAGES, "onnxruntime")):
             return False
         return True
