@@ -1036,7 +1036,7 @@ function viewQuizQuestion(p, q, idx) {
     control = `<div class="qz-opts">
       <input class="field" data-act="qz-fill" data-pid="${p.id}" data-qid="${esc(q.id)}"
              value="${esc(raw)}"
-             placeholder="填答案；多个空用 ||| 分隔">
+             placeholder="填答案；多个空用逗号分隔">
     </div>`;
   }
 

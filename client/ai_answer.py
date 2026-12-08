@@ -37,7 +37,7 @@ SYSTEM_PROMPT = (
     "- 判断 judge：只写 true 或 false。"
     "禁止写「对」「错」「正确」「错误」「是」「否」，也不要写 A / B。\n"
     "- 填空 fill：只写空缺处本身，题干里已经有的字一个字都不要重复，"
-    "也不要带题号。有多个空时按顺序用 ||| 分隔，例如 \"世界|||历史\"。\n"
+    "也不要带题号。有多个空时按顺序用逗号分隔，例如 \"世界, 历史\"。\n"
     "- 简答 short：写一段不超过 100 字的答案，不要分点、不要换行。\n"
     "\n"
     "【另外两个字段】\n"
@@ -133,13 +133,13 @@ def validate_answer(q, raw):
                     if val in ("错", "错误"):
                         return "false"
         return None
-    if atype == 2:  # 填空：多个空按 ||| 分隔，去掉模型爱加的小题号
+    if atype == 2:  # 填空：多个空用逗号分隔，去掉模型爱加的小题号
         parts = []
-        for p in str(raw).split("|||"):
+        for p in re.split(r"\|\|\||[,，;；]", str(raw)):
             p = re.sub(r"^\s*\d+\s*[.、)）]\s*", "", p).strip()
             if p:
                 parts.append(p)
-        return "|||".join(parts) if parts else None
+        return ", ".join(parts) if parts else None
     # 简答：非空即可
     return raw
 
@@ -428,6 +428,11 @@ def fill(questions, course_name, cfg, endpoint_fn, log=print, image_fetcher=None
         ask_one(q)
 
     for q in questions:
+        # 历史数据/模型自由发挥时可能还是 |||，统一成逗号，界面上读着才顺
+        for k in ("suggestion", "answer"):
+            v = q.get(k)
+            if isinstance(v, str) and "|||" in v:
+                q[k] = re.sub(r"\s*\|\|\|\s*", ", ", v)
         if q.get("manual"):
             q["answer"] = ""
             if not q.get("note"):
