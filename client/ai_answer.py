@@ -36,9 +36,13 @@ SYSTEM_PROMPT = (
     "多选题正确答案至少有 2 个，只写一个字母一定是错的。\n"
     "- 判断 judge：只写 true 或 false。"
     "禁止写「对」「错」「正确」「错误」「是」「否」，也不要写 A / B。\n"
-    "- 填空 fill：只写空缺处本身，题干里已经有的字一个字都不要重复，"
-    "也不要带题号。有多个空时按顺序用逗号分隔，例如 \"世界, 历史\"。\n"
-    "- 简答 short：写一段不超过 100 字的答案，不要分点、不要换行。\n"
+    "- 填空 fill：只写空缺处本身，题干里已经有的字一个字都不要重复。"
+    "只有一个空时不带题号；有多个空时**每个空前面标出题号**，"
+    "按顺序用逗号分隔，例如 \"1. 世界, 2. 历史\"。\n"
+    "- 简答 short：写一段不超过 100 字的答案，不要换行。"
+    "题干里有多个小问（1. 2. 3. / (1)(2)(3)）时，"
+    "**每个小问的答案前标出题号**，用逗号隔开，例如 \"1. a=-7, b=-6, 2. a=2, b=1\"；"
+    "只有一个问就不带题号。\n"
     "\n"
     "【另外两个字段】\n"
     "- reason：不超过 20 字的中文依据。\n"
@@ -133,15 +137,80 @@ def validate_answer(q, raw):
                     if val in ("错", "错误"):
                         return "false"
         return None
-    if atype == 2:  # 填空：多个空用逗号分隔，去掉模型爱加的小题号
-        parts = []
-        for p in re.split(r"\|\|\||[,，;；]", str(raw)):
-            p = re.sub(r"^\s*\d+\s*[.、)）]\s*", "", p).strip()
-            if p:
-                parts.append(p)
-        return ", ".join(parts) if parts else None
-    # 简答：非空即可
+    if atype == 2:  # 填空：多个空要标题号，答案之间用逗号
+        return _numbered(_split_fill(raw))
+    # 简答：模型自己按「1. … 2. …」分小问时，把题号统一成逗号分隔；
+    # 只认开头就是题号的，避免把「由公式(2)可得」这种正文误切
+    if _LEAD_MARK_RE.match(raw):
+        pieces = _pieces(raw)
+        if len(pieces) >= 2:
+            return _numbered(pieces)
     return raw
+
+
+_NUM_RE = re.compile(r"^\s*(\d{1,2})\s*[.、)）]\s*")
+
+# 题号标记：一1. / 1. / 1、 / (1) / 一、。「2.5」这种小数不算（后面紧跟数字就不算题号）
+_MARK_SPLIT_RE = re.compile(
+    r"(?:[一二三四五六七八九十]\s*\d{1,2}\s*[.、)）]"   # 一1. 大题号 + 小题号
+    r"|[（(]\s*\d{1,2}\s*[)）]"                        # (1)
+    r"|\d{1,2}\s*[.、)）]"                             # 1.
+    r"|[一二三四五六七八九十]\s*[、.．])"               # 一、
+    r"(?=[^\d])")
+
+# 开头就是题号才算「按小问写」，避免把正文里的 (2) 当题号
+_LEAD_MARK_RE = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]\s*\d{1,2}\s*[.、)）]"
+    r"|[（(]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.、)）]|[一二三四五六七八九十]\s*[、.．])")
+
+# 「一、填空题」这种大题标题单独被切出来时扔掉，它不是一个小问
+_SECTION_RE = re.compile(r"^(?:填空|选择|判断|简答|计算|论述|名词解释|单选|多选|大题|解答|证明)题?$")
+
+
+def _pieces(text):
+    """按题号把答案切成若干小问，顺手扔掉空段和大题标题。"""
+    out = []
+    for p in _MARK_SPLIT_RE.split(text):
+        p = p.strip(" ,，;；、")
+        if not p or _SECTION_RE.match(p):
+            continue
+        out.append(p)
+    return out
+
+
+def _strip_num(p):
+    """去掉模型自己加的「1.」前缀。像「1.5」这种小数不能动。"""
+    m = _NUM_RE.match(p)
+    if not m:
+        return p
+    rest = p[m.end():].strip()
+    if not rest or rest.isdigit():
+        return p
+    return rest
+
+
+def _split_fill(raw):
+    """把填空答案拆成一个个空。
+
+    模型有两种写法：整卷「1. a=-7, b=-6；2. a=2, b=1」的（按题号切，
+    不能按逗号切，否则每个空都被当一题），以及只写「世界, 历史」的。
+    """
+    s = str(raw).replace("|||", ",")
+    if _MARK_SPLIT_RE.search(s):
+        pieces = _pieces(s)
+        if pieces:
+            return pieces
+    return [p.strip() for p in re.split(r"[,，;；]", s) if p.strip()]
+
+
+def _numbered(parts):
+    """多个空/多个小问时标出题号：1. xxx, 2. yyy。只有一个就原样返回。"""
+    parts = [str(p).strip() for p in parts if str(p).strip()]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    return ", ".join("{}. {}".format(i + 1, p) for i, p in enumerate(parts))
 
 
 def _mark_all(questions, note):
@@ -245,6 +314,8 @@ def _apply_answer(q, node):
     raw = str(node.get("answer") or "").strip()
     conf = str(node.get("confidence") or "").strip().lower()
     reason = brief(node.get("reason") or "", 60)
+    # 留一份模型原话，核对准确率时能看出来是哪一步把答案拧歪的
+    q["ai_raw"] = raw[:300]
     # 识图模型会顺带把题干转成文字，存回去让界面显示真题目
     t = str(node.get("title") or "").strip()
     if t:
@@ -264,13 +335,14 @@ def _apply_answer(q, node):
     q["note"] = ""
 
 
-def _post(cfg, payload, endpoint_fn):
+def _post(cfg, payload, endpoint_fn, timeout=None):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         endpoint_fn(cfg), data=data, method="POST",
         headers={"Content-Type": "application/json; charset=utf-8",
                  "Authorization": "Bearer " + cfg["api_key"]})
-    with urllib.request.urlopen(req, timeout=min(120, cfg.get("timeout_sec", 60))) as r:
+    t = timeout or cfg.get("timeout_sec") or 60
+    with urllib.request.urlopen(req, timeout=t) as r:
         body = r.read().decode("utf-8", "replace")
     obj = json.loads(body)
     return obj["choices"][0]["message"]["content"]
@@ -289,8 +361,9 @@ VISION_PROMPT = (
     "分式写成 a/b，希腊字母直接写 α β λ。\n"
     "2. **如果一张图里有多个小问（1. 2. 3. 或 一、二、）**：\n"
     "   - 每个小问都要作答，一个都不能漏；\n"
-    "   - answer 里按原题顺序把每个小问的答案用逗号连起来，"
-    "例如「-7, -6, 2, B, A」；\n"
+    "   - answer 里按原题顺序写，**每个小问前面必须标出题号**，用逗号隔开，"
+    "例如「1. a=-7, b=-6, 2. a=2, b=1」；\n"
+    "   - 只有一个问就只给答案，不要加题号；\n"
     "   - 不要只答第一问，不要用「略」「见上」；\n"
     "   - 拿不准的那一问也要给出最可能的答案，并在 reason 里说明。\n"
     "3. 除 title 外，其余字段和取值规则完全不变。"
@@ -342,7 +415,7 @@ def _vision_json(cfg, prompt, image_url, endpoint_fn, max_tokens=1500):
 
 
 def _answer_subs(cfg, q, subs, course_name, endpoint_fn, log):
-    """逐个小学问单独作答，答案按顺序用逗号连起来。"""
+    """逐个小学问单独作答，答案标上题号用逗号连起来。"""
     answers = []
     for s in subs:
         tmp = {"id": str(s.get("no") or len(answers) + 1), "type": "short",
@@ -354,13 +427,13 @@ def _answer_subs(cfg, q, subs, course_name, endpoint_fn, log):
             _ask(cfg, tmp, course_name, endpoint_fn, log)
         a = (tmp.get("suggestion") or "").strip()
         if not a:
-            q["suggestion"] = ", ".join(answers)
+            q["suggestion"] = _numbered(answers) or ""
             q["manual"] = True
             q["confidence"] = "low"
             q["note"] = "第 {} 小问没答出来，前面 {} 问已填".format(s.get("no"), len(answers))
             return False
         answers.append(a)
-    q["suggestion"] = ", ".join(answers)
+    q["suggestion"] = _numbered(answers)
     q["answer"] = q["suggestion"]
     q["manual"] = False
     q["confidence"] = "medium"
@@ -374,7 +447,9 @@ def _vcfg(cfg):
         "base_url": (cfg.get("vision_base_url") or cfg.get("base_url") or "").strip(),
         "api_key": (cfg.get("vision_api_key") or cfg.get("api_key") or "").strip(),
         "model": (cfg.get("vision_model") or "").strip(),
-        "timeout_sec": cfg.get("timeout_sec", 60),
+        # 识图模型要先把整张图读完再算，一张图里塞 5 个小问时实测要 100 秒以上。
+        # 用文本那个 120 秒会卡在超时上重试一遍，等于白等两分钟。
+        "timeout_sec": int(cfg.get("vision_timeout_sec") or 240),
         "max_tokens": int(cfg.get("vision_max_tokens") or 600),
     }
 
