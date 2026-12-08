@@ -447,6 +447,7 @@ class EngineContext:
         self.last_report_ts = 0.0
         self.task_start_ts = 0.0
         self.chapter_total = 0
+        self.skip_reason = None    # 「无章节」这类跳过原因，写进日志备注
         self.rollback_counts = {}   # 章节未开放回滚次数（key: taskId-chapterId）
         self.phase = "idle"
         self.detail = ""
@@ -658,6 +659,7 @@ class StudyEngine2:
     def _run_task(self, task):
         acc = task.get("login_account")
         self.ctx.course = task.get("course_name") or ""
+        self.ctx.skip_reason = None
         self.ctx.phase = "prepare"
         self.ctx.detail = "准备中"
         self.log("开始任务: {}".format(self.ctx.course))
@@ -702,7 +704,8 @@ class StudyEngine2:
             except Exception as e:
                 self.log("学习次数失败（不影响任务点）: {}".format(e))
 
-        self._finish(task, ok, None if ok else "未刷完")
+        self._finish(task, ok, None if ok else "未刷完",
+                     remark=getattr(self.ctx, "skip_reason", None))
         # 完成/异常都推送通知
         try:
             url = (cfg.get("notify_url") or "").strip()
@@ -722,8 +725,15 @@ class StudyEngine2:
             ids = sorted(parse_chapter_pending(page).keys(), key=int)
         self.ctx.chapter_total = len(ids)
         if not ids:
-            # 章节页为空可能是占位页/未开放，不能当成功，否则课程会被误标完成
-            raise EngineError("没有扫到章节（页面可能是占位页或课程未开放）")
+            # 先分清两种情况，否则会把「登录掉了」当成「这课没章节」白跳过
+            low = page.lower()
+            if "passport" in low or "请登录" in page or "relogin" in low:
+                raise EngineError("登录态失效，请重新登录后再刷")
+            # 体育、讲座、阶段测试这类课程本来就没有章节页，
+            # 之前当成异常抛出去，结果每门课重试 5 次、整队列空转。
+            self.ctx.skip_reason = "无章节，已跳过"
+            self.log("该课程没有章节（体育/讲座/阶段测试类常见），无需刷，直接标记完成")
+            return True
 
         log = self.store.log_latest(task["login_account"], task["course_name"])
         if not log:
@@ -961,14 +971,15 @@ class StudyEngine2:
                               failed_chapters=",".join(sorted(failed)) or None,
                               end_time=time.strftime("%Y-%m-%d %H:%M:%S"))
 
-    def _finish(self, task, ok, reason):
+    def _finish(self, task, ok, reason, remark=None):
         now = time.strftime("%Y-%m-%d %H:%M:%S")
         log = self.store.log_latest(task["login_account"], task["course_name"])
         if ok:
             self.store.queue_set_status(task["id"], FINISHED)
             if log:
                 self.store.log_update(log["id"], status=FINISHED, current_progress=100.0,
-                                      remark="任务完成", error_message=None, end_time=now)
+                                      remark=remark or "任务完成", error_message=None,
+                                      end_time=now)
         else:
             retry = int(task.get("retry_count") or 0)
             if retry + 1 >= MAX_AUTO_RETRY:
