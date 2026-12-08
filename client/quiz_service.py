@@ -398,6 +398,54 @@ class QuizService:
 
     # ---- 提交 / 控制
 
+    def _follow(self, url, referer=None):
+        """GET 并手动跟 301/302，返回 (最终地址, 状态码, body)。"""
+        cur = url
+        st, body = 0, ""
+        for _ in range(5):
+            st, body = self.net._req(
+                cur, None, {"Referer": referer or BASE_MOOC2 + "/"}, "GET")
+            if st not in (301, 302, 303, 307, 308):
+                return cur, st, body
+            loc = (self.net.last_headers or {}).get("location") or ""
+            if not loc:
+                return cur, st, body
+            cur = urllib.parse.urljoin(cur, loc)
+        return cur, st, body
+
+    def _refresh_form(self, paper):
+        """抓题抓到的是 api/work 那一跳，里面没有 <form action>，交不了。
+
+        超星现在把提交地址写成 `<form action="addStudentWorkNewWeb?...">`，
+        里面的 token / enc_work / totalQuestionNum 每次都不一样，必须现抓。
+        相对地址要按**最终**页面解析（api/work 那一跳解析出来是 404）。
+        """
+        url = paper.get("page_url") or ""
+        if not url:
+            return False
+        final, st, body = self._follow(url)
+        if st != 200 or "addStudentWorkNew" not in (body or ""):
+            return False
+        m = re.search(r"<form[^>]*action=[\"']([^\"']+)[\"'][^>]*>", body, re.I)
+        if not m:
+            return False
+        paper["submit_action"] = html.unescape(m.group(1))
+        paper["page_url"] = final
+        seg = body[m.start():]
+        fe = re.search(r"</form>", seg, re.I)
+        if fe:
+            seg = seg[:fe.end()]
+        form = {}
+        for im in re.finditer(r'<input[^>]*name=["\']([^"\']+)["\'][^>]*>', seg, re.I):
+            name = im.group(1)
+            if name.startswith("answer") or name.startswith("answertype"):
+                continue
+            vm = re.search(r'value=["\']([^"\']*)["\']', im.group(0), re.I)
+            form[name] = html.unescape(vm.group(1)) if vm else ""
+        paper["form"] = form
+        paper["_page_html"] = body
+        return True
+
     def submit(self, qid, answers):
         row = self.store.one("SELECT * FROM th_wk_quiz WHERE id=?", (qid,))
         if not row:
@@ -405,9 +453,19 @@ class QuizService:
         if row["status"] == STATUS_SUBMITTED:
             return {"ok": False, "error": "已经交过了"}
         paper = json.loads(row["paper_json"] or "{}")
+        # 提交地址里的 token / enc_work 是一次性的，而且抓题抓的是 api/work 那一跳，
+        # 拿不到 <form action>。所以每次提交都现抓一次最终作答页，顺带把
+        # page_url 换成最终地址 —— 否则相对地址会解析成 /mooc-ans/api/... 直接 404。
+        if not self._refresh_form(paper):
+            return {"ok": False, "error": "拿不到提交表单（可能已交过或页面改版）"}
         action = paper.get("submit_action", "")
         if not action:
             return {"ok": False, "error": "没有提交地址"}
+        # 页面 form 的 action 写的是 addStudentWorkNewWeb，但超星这个版本的接口
+        # 只认 /mooc-ans/work/addStudentWorkNew（不带 Web，见页面 saveWork() 里的
+        # ajax_url），照 action 原样提交是 404。
+        if "addStudentWorkNewWeb" in action:
+            action = action.replace("addStudentWorkNewWeb", "addStudentWorkNew")
         url = action if action.startswith("http") else urllib.parse.urljoin(
             paper.get("page_url") or BASE_MOOC1 + "/mooc-ans/work/", action)
         host = urllib.parse.urlparse(url).netloc
@@ -420,13 +478,17 @@ class QuizService:
                 return {"ok": False, "error": "第 {} 题没有答案".format(q["id"])}
             form["answer" + q["id"]] = str(ans)
             form["answertype" + q["id"]] = str(q.get("answer_type", 0))
-        # Java Decode/CourseUtil：提交必须带 answerwqbid
+        # 提交必须带 answerwqbid。页面里那个 input 是空的，JS 提交前才填成
+        # 「id1,id2,」这种串（见页面 toadd()），所以取不到就自己拼。
         _page = paper.get("_page_html", "")
-        wq = re.search(r'name=["\']answerwqbid["\'][^>]*value=["\']([^"\']*)["\']', _page, re.I)
+        wq = re.search(r'name=["\']answerwqbid["\'][^>]*value=["\']([^"\']+)["\']', _page, re.I)
         if not wq:
-            wq = re.search(r'value=["\']([^"\']*)["\'][^>]*name=["\']answerwqbid["\']', _page, re.I)
-        if wq:
+            wq = re.search(r'value=["\']([^"\']+)["\'][^>]*name=["\']answerwqbid["\']', _page, re.I)
+        if wq and wq.group(1).strip():
             form["answerwqbid"] = html.unescape(wq.group(1))
+        else:
+            form["answerwqbid"] = "".join(
+                str(q["id"]) + "," for q in paper.get("questions", []))
         st, body = self.net.post(url, form, {
             "Host": "mooc1.chaoxing.com",
             "X-Requested-With": "XMLHttpRequest",
