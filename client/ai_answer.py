@@ -137,14 +137,13 @@ def validate_answer(q, raw):
                     if val in ("错", "错误"):
                         return "false"
         return None
-    if atype == 2:  # 填空：多个空要标题号，答案之间用逗号
-        return _numbered(_split_fill(raw))
-    # 简答：模型自己按「1. … 2. …」分小问时，把题号统一成逗号分隔；
-    # 只认开头就是题号的，避免把「由公式(2)可得」这种正文误切
-    if _LEAD_MARK_RE.match(raw):
-        pieces = _pieces(raw)
-        if len(pieces) >= 2:
-            return _numbered(pieces)
+    if atype == 2:  # 填空
+        return _norm_fill(raw)
+    # 简答：模型自己写了题号就原样留着 —— 「一1.」「二1.」这种大题号 + 小题号
+    # 必须保留，强行重排成 1..N 就分不清是填空题第 4 题还是选择题第 1 题了。
+    # 只把分号统一成逗号；没写题号的也不动，可能是一整段话。
+    if _MARK_SPLIT_RE.search(raw):
+        return re.sub(r"\s*[；;]\s*", ", ", raw)
     return raw
 
 
@@ -158,38 +157,17 @@ _MARK_SPLIT_RE = re.compile(
     r"|[一二三四五六七八九十]\s*[、.．])"               # 一、
     r"(?=[^\d])")
 
-# 开头就是题号才算「按小问写」，避免把正文里的 (2) 当题号
-_LEAD_MARK_RE = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]\s*\d{1,2}\s*[.、．]"
-    r"|[（(]\s*\d{1,2}\s*[)）]|\d{1,2}\s*[.、．]|[一二三四五六七八九十]\s*[、.．])")
 
-# 「一、填空题」这种大题标题单独被切出来时扔掉，它不是一个小问
-_SECTION_RE = re.compile(r"^(?:填空|选择|判断|简答|计算|论述|名词解释|单选|多选|大题|解答|证明)题?$")
-
-
-def _pieces(text):
-    """按题号把答案切成若干小问，顺手扔掉空段和大题标题。"""
-    out = []
-    for p in _MARK_SPLIT_RE.split(text):
-        p = p.strip(" ,，;；、")
-        if not p or _SECTION_RE.match(p):
-            continue
-        out.append(p)
-    return out
-
-
-def _split_fill(raw):
-    """把填空答案拆成一个个空。
-
-    模型有两种写法：整卷「1. a=-7, b=-6；2. a=2, b=1」的（按题号切，
-    不能按逗号切，否则每个空都被当一题），以及只写「世界, 历史」的。
-    """
-    s = str(raw).replace("|||", ",")
+def _norm_fill(raw):
+    """填空答案：模型写了题号就原样保留（一1. 二1. 要留着），只统一分号；
+    只写「世界, 历史」这种纯多空的，才按顺序补编号。"""
+    s = str(raw).strip().replace("|||", ",")
     if _MARK_SPLIT_RE.search(s):
-        pieces = _pieces(s)
-        if pieces:
-            return pieces
-    return [p.strip() for p in re.split(r"[,，;；]", s) if p.strip()]
+        return re.sub(r"\s*[；;]\s*", ", ", s)
+    parts = [p.strip() for p in re.split(r"[,，]", s) if p.strip()]
+    if len(parts) >= 2:
+        return _numbered(parts)
+    return s or None
 
 
 def _numbered(parts):
