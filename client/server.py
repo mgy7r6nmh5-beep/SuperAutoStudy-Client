@@ -70,9 +70,9 @@ DEFAULT_SETTINGS = {
 ANSWER_MODES = ("off", "confirm", "auto_high", "auto_medium", "auto_any")
 AI_BASE_URL = "https://api.deepseek.com"
 AI_MODEL = "deepseek-chat"
-# 题干是图片时用的识图模型。Qwen3-VL-30B-A3B 是 MoE（只激活 3B），
-# 识图质量接近 32B 但便宜一个量级，硅基流动上直接能调。
-VISION_MODEL = "Qwen/Qwen3-VL-30B-A3B-Instruct"
+# 题干是图片时用的识图模型。DeepSeek-V4.1-Flash 实测能读图、
+# 多小问也算得对（110 秒/份）；嫌慢可换 Qwen/Qwen3-VL-30B-A3B-Instruct（13 秒但多小问会错）。
+VISION_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 AI_TIMEOUT_SEC = 60
 
 

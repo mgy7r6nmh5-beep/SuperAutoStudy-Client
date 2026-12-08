@@ -707,7 +707,7 @@ function viewSettings(d) {
           <div class="form-2">
             <div>
               <label class="label" for="ai-vision-model">识图模型（题干是图片时用）</label>
-              <input class="field" id="ai-vision-model" placeholder="Qwen/Qwen3-VL-30B-A3B-Instruct">
+              <input class="field" id="ai-vision-model" placeholder="deepseek-ai/DeepSeek-V4.1-Flash">
             </div>
             <div>
               <label class="label" for="ai-vision-key">识图 Key（留空沿用上面的）</label>

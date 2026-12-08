@@ -462,8 +462,12 @@ class QuizService:
                 q["manual"] = False
                 q["note"] = ""
                 q["answer"] = ""
+                q["suggestion"] = ""
+            # 必须把 image_fetcher 传进去，否则带图的题干会走纯文本分支，
+            # 模型只看到「[图片题]」占位符 —— 这就是「重新作答没用」的原因。
             ai_answer.fill(paper.get("questions", []), paper.get("title", ""),
-                           cfg, self.ai_endpoint_fn, log=self._log)
+                           cfg, self.ai_endpoint_fn, log=self._log,
+                           image_fetcher=self._fetch_image)
             paper["ai"] = {"has_key": True, "mode": cfg.get("answer_mode")}
         self.store.execute(
             "UPDATE th_wk_quiz SET status=?,error_message=NULL,paper_json=? WHERE id=?",
