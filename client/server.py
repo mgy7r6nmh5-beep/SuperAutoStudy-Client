@@ -70,6 +70,9 @@ DEFAULT_SETTINGS = {
 ANSWER_MODES = ("off", "confirm", "auto_high", "auto_medium", "auto_any")
 AI_BASE_URL = "https://api.deepseek.com"
 AI_MODEL = "deepseek-chat"
+# 题干是图片时用的识图模型。Qwen3-VL-30B-A3B 是 MoE（只激活 3B），
+# 识图质量接近 32B 但便宜一个量级，硅基流动上直接能调。
+VISION_MODEL = "Qwen/Qwen3-VL-30B-A3B-Instruct"
 AI_TIMEOUT_SEC = 60
 
 
@@ -112,12 +115,14 @@ def ai_config_path():
 
 def load_ai_config():
     cfg = {"base_url": AI_BASE_URL, "api_key": "", "model": AI_MODEL,
+           "vision_base_url": "", "vision_api_key": "", "vision_model": VISION_MODEL,
            "timeout_sec": AI_TIMEOUT_SEC, "answer_mode": "confirm"}
     try:
         with open(ai_config_path(), encoding="utf-8") as f:
             saved = json.load(f)
         if isinstance(saved, dict):
-            for k in ("base_url", "api_key", "model"):
+            for k in ("base_url", "api_key", "model", "vision_base_url",
+                      "vision_api_key", "vision_model"):
                 if isinstance(saved.get(k), str) and saved[k].strip():
                     cfg[k] = saved[k].strip()
             try:
@@ -134,15 +139,23 @@ def load_ai_config():
 
 def save_ai_config(patch):
     cfg = load_ai_config()
-    for k in ("base_url", "model"):
+    for k in ("base_url", "model", "vision_base_url", "vision_model"):
         v = (patch or {}).get(k)
-        if isinstance(v, str) and v.strip():
+        if isinstance(v, str):
             cfg[k] = v.strip()
     key = (patch or {}).get("api_key")
     if isinstance(key, str):
         key = key.strip()
         if key and "****" not in key:
             cfg["api_key"] = key
+    vkey = (patch or {}).get("vision_api_key")
+    if isinstance(vkey, str):
+        vkey = vkey.strip()
+        # 留空表示「沿用上面的 key」，界面回填的是掩码，别把掩码存进去
+        if "****" in vkey:
+            pass
+        else:
+            cfg["vision_api_key"] = vkey
     try:
         cfg["timeout_sec"] = max(10, min(300, int((patch or {}).get("timeout_sec") or cfg["timeout_sec"])))
     except (TypeError, ValueError):
@@ -606,6 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_ai_config()
             pub = dict(cfg)
             pub["api_key"] = mask_key(cfg["api_key"])
+            pub["vision_api_key"] = mask_key(cfg.get("vision_api_key") or "")
             pub["has_key"] = bool(cfg["api_key"])
             pub["path"] = ai_config_path()
             return self._json({"ok": True, "config": pub})
@@ -669,6 +683,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = save_ai_config(body)
             pub = dict(cfg)
             pub["api_key"] = mask_key(cfg["api_key"])
+            pub["vision_api_key"] = mask_key(cfg.get("vision_api_key") or "")
             pub["has_key"] = bool(cfg["api_key"])
             return self._json({"ok": True, "config": pub})
 

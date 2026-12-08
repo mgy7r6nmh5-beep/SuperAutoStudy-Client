@@ -704,6 +704,16 @@ function viewSettings(d) {
               <input class="field" id="ai-timeout" type="number" min="10" max="300" value="90">
             </div>
           </div>
+          <div class="form-2">
+            <div>
+              <label class="label" for="ai-vision-model">识图模型（题干是图片时用）</label>
+              <input class="field" id="ai-vision-model" placeholder="Qwen/Qwen3-VL-30B-A3B-Instruct">
+            </div>
+            <div>
+              <label class="label" for="ai-vision-key">识图 Key（留空沿用上面的）</label>
+              <input class="field" id="ai-vision-key" type="password" placeholder="留空即可">
+            </div>
+          </div>
           <div style="margin-top:var(--s3)">
             <label class="label" for="ai-answer-mode">答题策略</label>
             <select class="field" id="ai-answer-mode">
@@ -1196,7 +1206,8 @@ function renderQuizModeDesc() {
 // 服务端值填回去，用户刚敲进去的地址和模型名当场蒸发，再点保存存回去的还是旧值。
 // 所以每敲一下就往 localStorage 存一份，重绘时发现草稿和磁盘不一致就把草稿填回去。
 const AI_DRAFT_KEY = 'sas-ai-draft';
-const AI_FIELDS = ['ai-base-url', 'ai-model', 'ai-key', 'ai-timeout', 'ai-answer-mode'];
+const AI_FIELDS = ['ai-base-url', 'ai-model', 'ai-key', 'ai-timeout', 'ai-answer-mode',
+                   'ai-vision-model', 'ai-vision-key'];
 
 // API Key 不写进 localStorage（明文落盘有风险）——只放内存，切页不丢，关窗即清。
 // 旧版本留在 localStorage 里的明文草稿顺手删掉。
@@ -1219,6 +1230,7 @@ function sameAiConfig(d, c) {
   const norm = s => String(s == null ? '' : s).trim().replace(/\/+$/, '');
   if (norm(d.base_url) !== norm(c.base_url)) return false;
   if (norm(d.model) !== norm(c.model)) return false;
+  if (norm(d.vision_model) !== norm(c.vision_model)) return false;
   if (String(d.answer_mode || 'confirm') !== String(c.answer_mode || 'confirm')) return false;
   if (Number(d.timeout_sec || 90) !== Number(c.timeout_sec || 90)) return false;
   const k = String(d.api_key || '');
@@ -1236,6 +1248,7 @@ function restoreAiDraft(c) {
   put('ai-model', d.model || '');
   put('ai-timeout', d.timeout_sec || 90);
   put('ai-answer-mode', d.answer_mode || 'confirm');
+  put('ai-vision-model', d.vision_model || '');
   // 掩码 key 不回填，回填了也存不进去（服务端认得出 **** 表示「不改」）
   if (d.api_key && String(d.api_key).indexOf('****') < 0) put('ai-key', d.api_key);
   renderQuizModeDesc();
@@ -1265,6 +1278,8 @@ async function renderAiConfig() {
   put('ai-key', c.api_key || '');
   put('ai-timeout', c.timeout_sec || 90);
   put('ai-answer-mode', c.answer_mode || 'confirm');
+  put('ai-vision-model', c.vision_model || '');
+  put('ai-vision-key', c.vision_api_key || '');
   renderQuizModeDesc();
   restoreAiDraft(c);
   const st = $('#ai-status');
@@ -1283,6 +1298,8 @@ function collectAiConfig() {
     base_url: val('ai-base-url'),
     model: val('ai-model'),
     api_key: val('ai-key'),
+    vision_model: val('ai-vision-model'),
+    vision_api_key: val('ai-vision-key'),
     timeout_sec: Number(val('ai-timeout')) || 90,
     answer_mode: val('ai-answer-mode') || 'confirm',
   };

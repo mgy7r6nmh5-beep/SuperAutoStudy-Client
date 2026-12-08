@@ -92,6 +92,8 @@
 - **任务点抓取慢**：每个请求都重新 TLS 握手，77 章要几十秒。加连接复用后 3.5 秒，二次打开走缓存 0.01 秒
 - **答题乱码**：超星同一站点混发 UTF-8 和 GBK，`decode("utf-8","replace")` 把 GBK 页面变成一堆 `\ufffd`。加编码嗅探回退 GB18030，迁移导入时也过滤掉历史乱码行
 - **仪表盘状态滞后**：前端 2 秒轮询但状态标签用了 `idle`，后端发的是 `pending`，对不上就一直显示旧状态。已统一
+- **题干是图片的题交给识图模型**：超星很多简答题题干整段是 `<img>`，纯文本模型拿到的是空标题。现在这类题自动转给 `Qwen/Qwen3-VL-30B-A3B-Instruct`（MoE 只激活 3B，识图接近 32B 但便宜一个量级），先让它把题干转成文字写回 title，再照常作答；模型返回的 LaTeX 反斜杠会撑坏 JSON，加了转义修复 + 字段级兜底解析
+- **答题策略关闭时连题都抓不到**：`answer_mode=off` 直接 return，卷子根本不落库。现在抓题和答题解耦——关掉 AI 也照样抓下来手动作答
 - **章节测验抓不到题（全部 403）**：`ktoken` 实际在 cards 页的 `mArg.defaults` 里，解析只读了顶层所以永远为空，`api/work` 一律 403；修好后接口改成 302 跳转，又因为不跟随重定向拿到空 body。两处都修了：从 defaults 取 ktoken + 手动跟随 301/302
 - **抓题失败后永久锁死**：去重逻辑把「抓题失败(5)」也当成「已抓过」，一次 403 之后这个测验再也重试不了。改成只有失败才允许重试
 - **题干是图片时一片空白**：超星很多简答题题干整段是 `<img>`，现在把图片地址抽出来直接显示，简答题也换成多行输入框
@@ -163,9 +165,9 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---|---|
-| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `12a3f0346013a1340bfb552368701c65f73f785ced40d60ffeee530adaf28896` |
-| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `828955586180d20a2d9ceb77ca2308416a0a989d9a12ef61b9f737b2424c6e9f` |
-| `SuperAutoStudy-client-1.0.23.zip` | 815.2 KB | `e06ea198c3e38a2e89c03c5baf008b8ce596b5c514d15ce7365ed612a21a502c` |
+| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `30947559a555ff095f66b0e5eec7b78be17f970c7b25ac2df835ef294d332b1c` |
+| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `fa128b006e9c2f095aa6c98b06edb60e55725651c697a9a1985066433ab17909` |
+| `SuperAutoStudy-client-1.0.23.zip` | 818.2 KB | `df45a9ad49095ec20e025c3b759684b0992c0246f1d2807db52b2c6e546b01ea` |
 | `SuperAutoStudy-ocr-1.0.23.zip` | 42.4 MB | `098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e` |
 
 便携包与安装包内容一致（自带 Python 3.13 运行时，846 个文件），

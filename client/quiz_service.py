@@ -8,6 +8,7 @@
 - 存储：SQLite th_wk_quiz 表（与 engine.Store 同一个库）
 """
 
+import base64
 import html
 import json
 import os
@@ -60,6 +61,7 @@ class QuizService:
         # 复用 server.py 现成的 AI 配置读取/地址拼接，不另起炉灶
         self.ai_config_fn = ai_config_fn
         self.ai_endpoint_fn = ai_endpoint_fn
+        self._img_cache = {}
         self._ensure_table()
 
     def _ensure_table(self):
@@ -173,9 +175,6 @@ class QuizService:
         # AI 建议（默认不自动提交，全部人工确认）
         ai = self._ai_suggest(paper)
         paper["ai"] = ai
-        if ai.get("error") == "答题策略已关闭":
-            self._log("[quiz] 答题功能已关闭，跳过")
-            return -1
         if paper.get("already_submitted"):
             return -1
         if not paper.get("questions"):
@@ -287,22 +286,61 @@ class QuizService:
         paper["title"] = dec(strip_tags(tm.group(1)) if tm else "")
         return paper
 
+    def _fetch_image(self, url):
+        """把题干图片抓下来转成 data URL 喂给识图模型。
+
+        超星的图在 p.ananas.chaoxing.com，带登录态才能稳定拿到，
+        所以必须走 NetClient 的 cookie，不能直接把 URL 丢给模型厂商。
+        """
+        hit = self._img_cache.get(url)
+        if hit:
+            return hit
+        try:
+            st, raw = self.net.get_raw(url, {"Referer": BASE_MOOC2 + "/"})
+        except Exception:
+            return None
+        if st != 200 or not raw or len(raw) > 6 * 1024 * 1024:
+            return None
+        head = raw[:8]
+        if head.startswith(b"\x89PNG"):
+            mime = "image/png"
+        elif raw[:3] == b"GIF":
+            mime = "image/gif"
+        elif raw[:2] == b"BM":
+            mime = "image/bmp"
+        else:
+            mime = "image/jpeg"
+        data = "data:{};base64,{}".format(mime, base64.b64encode(raw).decode("ascii"))
+        if len(self._img_cache) < 40:
+            self._img_cache[url] = data
+        return data
+
     def _ai_suggest(self, paper):
         """完整移植 Java AiAnswerService.fill。"""
-        if not _AI_OK:
-            return {"has_key": False, "error": "AI 模块未加载"}
-        cfg = self.ai_config_fn() if self.ai_config_fn else {}
-        if not cfg.get("api_key"):
-            return {"has_key": False, "error": "没填 API Key"}
-        mode = cfg.get("answer_mode", "confirm")
+        qs = paper.get("questions", [])
+        cfg = (self.ai_config_fn() if self.ai_config_fn else {}) or {}
+        mode = (cfg.get("answer_mode") or "confirm").lower()
         if mode == "off":
-            return {"has_key": True, "error": "答题策略已关闭", "mode": mode}
-        ai_answer.fill(paper.get("questions", []), paper.get("title", ""),
-                       cfg, self.ai_endpoint_fn, log=self._log)
-        manual = sum(1 for q in paper.get("questions", []) if q.get("manual"))
+            # 答题策略关闭 ≠ 不抓题。卷子照样抓下来、照样能手动作答，
+            # 只是不调模型。以前这里直接 return -1，等于关了 AI 就看不到题。
+            for q in qs:
+                q["manual"] = True
+                q["note"] = "答题策略已关闭，手动填写"
+            return {"has_key": bool(cfg.get("api_key")), "error": "", "mode": mode,
+                    "skipped": True, "done": 0, "manual": len(qs)}
+        if not _AI_OK:
+            return {"has_key": False, "error": "AI 模块未加载", "mode": mode}
+        if not cfg.get("api_key"):
+            for q in qs:
+                q["manual"] = True
+                q["note"] = "AI 未配置（缺 api_key）"
+            return {"has_key": False, "error": "没填 API Key", "mode": mode}
+        ai_answer.fill(qs, paper.get("title", ""), cfg, self.ai_endpoint_fn,
+                       log=self._log, image_fetcher=self._fetch_image)
+        manual = sum(1 for q in qs if q.get("manual"))
         return {"has_key": True, "model": cfg.get("model", ""), "mode": mode,
-                "done": len(paper.get("questions", [])) - manual,
-                "manual": manual, "error": ""}
+                "vision_model": cfg.get("vision_model", ""),
+                "done": len(qs) - manual, "manual": manual, "error": ""}
 
     def _claim(self, account, job_id):
         """同一账号同一 job 已有记录就跳过。

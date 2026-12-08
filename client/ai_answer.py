@@ -133,7 +133,14 @@ def validate_answer(q, raw):
                     if val in ("错", "错误"):
                         return "false"
         return None
-    # 填空/简答：非空即可
+    if atype == 2:  # 填空：多个空按 ||| 分隔，去掉模型爱加的小题号
+        parts = []
+        for p in str(raw).split("|||"):
+            p = re.sub(r"^\s*\d+\s*[.、)）]\s*", "", p).strip()
+            if p:
+                parts.append(p)
+        return "|||".join(parts) if parts else None
+    # 简答：非空即可
     return raw
 
 
@@ -144,8 +151,71 @@ def _mark_all(questions, note):
         q["answer"] = ""
 
 
+def _escape_ctrl_in_strings(s):
+    """JSON 字符串里不允许裸换行/制表符，模型写 LaTeX 多行公式时经常犯。"""
+    out = []
+    in_str = False
+    esc = False
+    for ch in s:
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            continue
+        if esc:
+            out.append(ch)
+            esc = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            esc = True
+        elif ch == '"':
+            out.append(ch)
+            in_str = False
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _loads_loose(text):
+    """容忍模型把 LaTeX 原样塞进 JSON（\\frac、\\times 不是合法转义，json.loads 会炸）。"""
+    last = None
+    for cand in (text,
+                 _escape_ctrl_in_strings(text),
+                 re.sub(r'(?<!\\)\\(?![\\"/bfnrtu])', r"\\\\", _escape_ctrl_in_strings(text))):
+        try:
+            return json.loads(cand)
+        except Exception as e:
+            last = e
+    raise last
+
+
+def _salvage_answers(text):
+    """JSON 实在修不好时的兜底：按字段名硬抠。少一条答案总比整卷作废强。"""
+    out = []
+    for m in re.finditer(r'\{\s*"id"\s*:\s*"([^"]*)"(.*?)\}\s*(?=,|\]|$)', text, re.S):
+        body = m.group(0)
+
+        def field(name):
+            mm = re.search(r'"' + name + r'"\s*:\s*"((?:[^"\\]|\\.)*)"', body, re.S)
+            return mm.group(1) if mm else ""
+
+        node = {"id": m.group(1), "answer": field("answer"),
+                "confidence": field("confidence"), "reason": field("reason"),
+                "title": field("title")}
+        if node["answer"]:
+            out.append(node)
+    return out
+
+
 def _parse_answers(content):
-    """从 AI 输出里提取 answers 数组，容忍代码块包裹。"""
+    """从 AI 输出里提取 answers 数组，容忍代码块包裹和坏转义。"""
     if not content:
         raise ValueError("空响应")
     text = content.strip()
@@ -154,17 +224,32 @@ def _parse_answers(content):
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         raise ValueError("没有 JSON 对象: " + brief(text, 40))
-    obj = json.loads(text[start:end + 1])
-    arr = obj.get("answers")
-    if not isinstance(arr, list):
-        raise ValueError("没有 answers 数组")
-    return arr
+    seg = text[start:end + 1]
+    try:
+        obj = _loads_loose(seg)
+        arr = obj.get("answers")
+        if isinstance(arr, list):
+            return arr
+    except Exception as e:
+        salvaged = _salvage_answers(seg)
+        if salvaged:
+            return salvaged
+        raise ValueError("解析失败: " + brief(e, 60))
+    salvaged = _salvage_answers(seg)
+    if salvaged:
+        return salvaged
+    raise ValueError("没有 answers 数组")
 
 
 def _apply_answer(q, node):
     raw = str(node.get("answer") or "").strip()
     conf = str(node.get("confidence") or "").strip().lower()
     reason = brief(node.get("reason") or "", 60)
+    # 识图模型会顺带把题干转成文字，存回去让界面显示真题目
+    t = str(node.get("title") or "").strip()
+    if t:
+        q["title"] = t[:300]
+        q["ocr_text"] = t[:300]
     q["confidence"] = conf
     q["reason"] = reason
     checked = validate_answer(q, raw)
@@ -185,34 +270,75 @@ def _post(cfg, payload, endpoint_fn):
         endpoint_fn(cfg), data=data, method="POST",
         headers={"Content-Type": "application/json; charset=utf-8",
                  "Authorization": "Bearer " + cfg["api_key"]})
-    with urllib.request.urlopen(req, timeout=min(60, cfg.get("timeout_sec", 60))) as r:
+    with urllib.request.urlopen(req, timeout=min(120, cfg.get("timeout_sec", 60))) as r:
         body = r.read().decode("utf-8", "replace")
     obj = json.loads(body)
     return obj["choices"][0]["message"]["content"]
 
 
-def _build_payload(cfg, q, course_name):
+# ---------------------------------------------------------------- 识图（多模态）
+# 超星很多简答题的题干整段是图片，纯文本模型拿到的是空标题，只能人工看。
+# 这类题转给视觉模型：先让它把题干读成文字（写回 title），再照常作答。
+
+VISION_PROMPT = (
+    "\n\n【这道题的题干是图片，输出形态改成下面这个（title 必填）】\n"
+    '{"answers":[{"id":"题目id","title":"把图片里的题干转成纯文字",'
+    '"answer":"答案","confidence":"high","reason":"依据"}]}\n'
+    "1. title 一定要有，把图片里的题干完整抄成文字（公式、符号、上下标都要准确）。\n"
+    "   **不要写 LaTeX，不要出现反斜杠**：上下标用 Unicode（AᵀA、x²、√2），"
+    "分式写成 a/b，希腊字母直接写 α β λ。\n"
+    "2. answer 字段仍然按前面的规则写。\n"
+    "3. 除 title 外，其余字段和取值规则完全不变。"
+)
+
+
+def _vcfg(cfg):
+    """识图用的配置：单独填了就用单独的，没填就沿用上面的接口和 key。"""
+    return {
+        "base_url": (cfg.get("vision_base_url") or cfg.get("base_url") or "").strip(),
+        "api_key": (cfg.get("vision_api_key") or cfg.get("api_key") or "").strip(),
+        "model": (cfg.get("vision_model") or "").strip(),
+        "timeout_sec": cfg.get("timeout_sec", 60),
+        "max_tokens": int(cfg.get("vision_max_tokens") or 600),
+    }
+
+
+def vision_ready(cfg):
+    v = _vcfg(cfg or {})
+    return bool(v["model"] and v["api_key"] and v["base_url"])
+
+
+def _build_payload(cfg, q, course_name, image_url=None):
+    user_obj = json.dumps({
+        "course": course_name or "",
+        "question": {"id": str(q["id"]), "type": q.get("type", ""),
+                     "title": q.get("title", ""),
+                     "options": q.get("options", [])}
+    }, ensure_ascii=False)
+    system = SYSTEM_PROMPT + (VISION_PROMPT if image_url else "")
+    if image_url:
+        content = [
+            {"type": "text", "text": user_obj},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]
+    else:
+        content = user_obj
     return {
         "model": cfg["model"],
         "temperature": 0.2,
         "stream": False,
-        "max_tokens": int(cfg.get("max_tokens") or 150),
+        "max_tokens": int(cfg.get("max_tokens") or (600 if image_url else 150)),
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps({
-                "course": course_name or "",
-                "question": {"id": str(q["id"]), "type": q.get("type", ""),
-                             "title": q.get("title", ""),
-                             "options": q.get("options", [])}
-            }, ensure_ascii=False)},
+            {"role": "system", "content": system},
+            {"role": "user", "content": content},
         ],
     }
 
 
-def _ask(cfg, q, course_name, endpoint_fn, log=print):
-    """问一道题，3 次重试。"""
+def _ask(cfg, q, course_name, endpoint_fn, log=print, image_url=None):
+    """问一道题，3 次重试。image_url 给了就走识图模型。"""
     try:
-        payload = _build_payload(cfg, q, course_name)
+        payload = _build_payload(cfg, q, course_name, image_url)
     except Exception as e:
         q["manual"] = True
         q["note"] = "构造请求失败: " + str(e)
@@ -253,17 +379,41 @@ def _ask(cfg, q, course_name, endpoint_fn, log=print):
     _apply_answer(q, hit)
 
 
-def fill(questions, course_name, cfg, endpoint_fn, log=print):
+def _pick_image(q, fetcher):
+    """取这道题的题干图片（data URL）。取不到就返回 None，退回纯文本。"""
+    urls = q.get("images") or []
+    if not urls or not fetcher:
+        return None
+    try:
+        return fetcher(urls[0])
+    except Exception:
+        return None
+
+
+def fill(questions, course_name, cfg, endpoint_fn, log=print, image_fetcher=None):
     """完整移植 Java AiAnswerService.fill：一题一问 + 校验 + 快速收手。
-    直接改 questions（dict 列表），返回同一个列表。"""
+    直接改 questions（dict 列表），返回同一个列表。
+
+    image_fetcher：可选，url -> data URL。给了且配了识图模型时，
+    带图的题走视觉模型（先读题干再作答），纯文本题还是走原模型。
+    """
     if not questions:
         return questions
     if not cfg or not cfg.get("api_key"):
         _mark_all(questions, "AI 未配置（缺 api_key）")
         return questions
 
+    can_vision = bool(image_fetcher) and vision_ready(cfg)
+
+    def ask_one(q):
+        img = _pick_image(q, image_fetcher) if can_vision else None
+        if img:
+            _ask(_vcfg(cfg), q, course_name, endpoint_fn, log, image_url=img)
+        else:
+            _ask(cfg, q, course_name, endpoint_fn, log)
+
     for q in questions:
-        _ask(cfg, q, course_name, endpoint_fn, log)
+        ask_one(q)
         if not q.get("manual"):
             continue
         note = q.get("note") or ""
@@ -275,7 +425,7 @@ def fill(questions, course_name, cfg, endpoint_fn, log=print):
         # 只是这一题没答好，单独再问一遍
         q["manual"] = False
         q["note"] = ""
-        _ask(cfg, q, course_name, endpoint_fn, log)
+        ask_one(q)
 
     for q in questions:
         if q.get("manual"):

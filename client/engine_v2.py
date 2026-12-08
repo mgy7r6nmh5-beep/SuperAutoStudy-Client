@@ -168,24 +168,34 @@ class NetClient:
         return self._req(url, data, headers, "POST")
 
     def get_raw(self, url, headers=None):
-        """GET 原始字节（验证码图片等二进制）。"""
+        """GET 原始字节（验证码图片、题干图片等二进制）。跟随 301/302。"""
         hdr = {"User-Agent": UA, "Cookie": cookie_header(self.cookies)}
         if headers:
             hdr.update(headers)
         _await_risk_clear("get_raw")
-        parsed = urllib.parse.urlsplit(url)
-        host = parsed.netloc
-        path = parsed.path + (("?" + parsed.query) if parsed.query else "")
-        try:
-            with self._conn_lock:
-                conn = self._conn(host)
-            conn.request("GET", path, headers=hdr)
-            r = conn.getresponse()
-            return r.status, r.read()
-        except Exception:
-            with self._conn_lock:
-                self._drop(host)
-            return 0, b""
+        for _ in range(4):
+            parsed = urllib.parse.urlsplit(url)
+            host = parsed.netloc
+            path = parsed.path + (("?" + parsed.query) if parsed.query else "")
+            try:
+                with self._conn_lock:
+                    conn = self._conn(host)
+                conn.request("GET", path, headers=hdr)
+                r = conn.getresponse()
+                data = r.read()
+                self.last_headers = {k.lower(): v for k, v in r.getheaders()}
+                # 图片 CDN 先回 301 再给真图，不跟随就只能拿到 0 字节
+                if r.status in (301, 302, 303, 307, 308):
+                    loc = (self.last_headers or {}).get("location")
+                    if loc:
+                        url = urllib.parse.urljoin(url, loc)
+                        continue
+                return r.status, data
+            except Exception:
+                with self._conn_lock:
+                    self._drop(host)
+                return 0, b""
+        return 0, b""
 
     def _req(self, url, data, headers, method):
         hdr = {"User-Agent": UA, "Sec-Ch-Ua": SEC_CH_UA,
