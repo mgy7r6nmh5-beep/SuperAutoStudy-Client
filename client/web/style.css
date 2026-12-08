@@ -288,6 +288,12 @@ body {
 .qz-title { font-size: var(--t-md); color: var(--fg-0); line-height: 1.6; }
 
 .qz-opts { display: flex; flex-direction: column; gap: 3px; margin: var(--s2) 0 0 28px; }
+/* 题干是图片时（超星很常见）直接显示原图 */
+.qz-imgs { margin: var(--s2) 0 0 28px; }
+.qz-img { display: block; max-width: 100%; height: auto; margin: 4px 0;
+          border: 1px solid var(--line); border-radius: var(--r-sm); background: #fff; }
+.qz-opts textarea.field { width: 100%; resize: vertical; min-height: 84px;
+                          font-family: inherit; line-height: 1.6; padding: var(--s2); }
 .qz-opt {
   display: flex; align-items: baseline; gap: var(--s2); width: 100%;
   padding: var(--s1) var(--s2); text-align: left;

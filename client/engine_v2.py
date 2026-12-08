@@ -127,6 +127,7 @@ class NetClient:
         # 每次 urlopen 都重新 TLS 握手是「课程列表 30 秒」的根因。
         self._conns = {}
         self._conn_lock = threading.Lock()
+        self.last_headers = {}
 
     def _conn(self, host):
         c = self._conns.get(host)
@@ -145,6 +146,23 @@ class NetClient:
 
     def get(self, url, headers=None):
         return self._req(url, None, headers, "GET")
+
+    def get_follow(self, url, headers=None, max_hop=4):
+        """GET 并手动跟随 301/302/303（http.client 不会自动跟）。
+
+        /mooc-ans/api/work 现在先回 302 再跳真正的试卷页，不跟随就只能拿到
+        一个空 body，章节测验因此「抓不到题」。
+        """
+        st, body = 0, ""
+        for _ in range(max_hop):
+            st, body = self._req(url, None, headers, "GET")
+            if st not in (301, 302, 303, 307, 308):
+                return st, body
+            loc = (self.last_headers or {}).get("location") or ""
+            if not loc:
+                return st, body
+            url = urllib.parse.urljoin(url, loc)
+        return st, body
 
     def post(self, url, data, headers=None):
         return self._req(url, data, headers, "POST")
@@ -198,6 +216,7 @@ class NetClient:
                 conn.request(method, path, body=body, headers=hdr)
                 r = conn.getresponse()
                 raw = r.read()
+                self.last_headers = {k.lower(): v for k, v in r.getheaders()}
                 text = smart_decode(raw)
                 self._cookies([v for k, v in r.getheaders() if k.lower() == "set-cookie"])
                 if r.status == 202 or "9010" in text[:2000]:

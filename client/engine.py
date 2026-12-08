@@ -446,9 +446,16 @@ def parse_course_card(html, include_passed=False):
         arg = json.loads(raw)
     except Exception:
         return []
-    defaults = {k: arg.get(k, "") for k in
-                ("ktoken", "mtEnc", "reportTimeInterval", "defenc", "cardid",
-                 "cpi", "qnenc", "knowledgeid")}
+    # ktoken / mtEnc / defenc 这些参数不在 mArg 顶层，而是在 mArg.defaults 里。
+    # 以前只在顶层找，取到的永远是空串，于是 api/work 一律 403（章节测验抓不到题）。
+    d = arg.get("defaults") or {}
+    defaults = {}
+    for k in ("ktoken", "mtEnc", "reportTimeInterval", "defenc", "cardid",
+              "cpi", "qnenc", "knowledgeid"):
+        v = arg.get(k)
+        if v is None or v == "":
+            v = d.get(k)
+        defaults[k] = "" if v is None else v
     jobs = []
     for att in arg.get("attachments", []) or []:
         typ = att.get("type", "")
@@ -463,7 +470,8 @@ def parse_course_card(html, include_passed=False):
             continue
         jobs.append({
             "jobId": job_id, "type": typ,
-            "name": att.get("name") or prop.get("name") or "",
+            # 作业/测验的名称在 property.title 里，attachments 顶层没有 name
+            "name": att.get("name") or prop.get("name") or prop.get("title") or "",
             "objectId": att.get("objectId") or "",
             "duration": int(att.get("duration") or 0),
             "playTime": int(att.get("playTime") or 0),

@@ -1016,13 +1016,23 @@ function viewQuizQuestion(p, q, idx) {
         ${o.text ? `<span class="qz-opt-text">${esc(o.text)}</span>` : ''}
       </button>`;
     }).join('') + `</div>`;
+  } else if (q.type === 'short') {
+    // 简答题要写一段话，单行 input 根本不够用
+    control = `<div class="qz-opts">
+      <textarea class="field" rows="4" data-act="qz-fill" data-pid="${p.id}" data-qid="${esc(q.id)}"
+                placeholder="写一段简答">${esc(raw)}</textarea>
+    </div>`;
   } else {
     control = `<div class="qz-opts">
       <input class="field" data-act="qz-fill" data-pid="${p.id}" data-qid="${esc(q.id)}"
              value="${esc(raw)}"
-             placeholder="${q.type === 'short' ? '写一段简答' : '填答案；多个空用 ||| 分隔'}">
+             placeholder="填答案；多个空用 ||| 分隔">
     </div>`;
   }
+
+  // 超星不少题干整段是图片，抽不出文字，那就把图直接显示出来
+  const imgs = (q.images || []).map(u =>
+    `<img class="qz-img" src="${esc(u)}" loading="lazy" alt="">`).join('');
 
   const aiBits = [];
   if (q.suggestion) aiBits.push(`AI 建议 <b>${esc(q.suggestion)}</b>`);
@@ -1041,6 +1051,7 @@ function viewQuizQuestion(p, q, idx) {
         ${esc(q.title)}
       </span>
     </div>
+    ${imgs ? `<div class="qz-imgs">${imgs}</div>` : ''}
     ${control}
     ${aiLine}
   </div>`;

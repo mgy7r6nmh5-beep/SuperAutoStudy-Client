@@ -36,6 +36,10 @@ STATUS_PENDING, STATUS_SUBMITTED, STATUS_FAILED, STATUS_SKIPPED, STATUS_BROKEN =
 # 题型码 → 名称（对齐 Java QuestionTypeConstant）
 # 对齐 Java QuestionTypeConstant：0单选 1多选 2填空 3判断 4简答
 TYPE_NAMES = {0: "single", 1: "multiple", 2: "fill", 3: "judge", 4: "short"}
+# 题干里的中文题型标签 → 内部类型（比 data 属性靠谱）
+TAG_TYPE = {"单选题": "single", "多选题": "multiple", "判断题": "judge",
+            "填空题": "blank", "简答题": "short", "论述题": "short",
+            "名词解释": "short", "计算题": "short", "问答题": "short"}
 QZ_TYPE_NAME = {"single": "单选题", "multiple": "多选题", "judge": "判断题",
                 "blank": "填空题", "short": "简答题"}
 
@@ -150,8 +154,10 @@ class QuizService:
         paper = None
         err = ""
         for attempt in range(3):
-            st, body = self.net.get(url, {"Referer": BASE_MOOC2 + "/",
-                                          "Connection": "close" if attempt else None})
+            # api/work 会先 302 到真正的试卷页，必须跟随重定向
+            follow = getattr(self.net, "get_follow", None) or self.net.get
+            st, body = follow(url, {"Referer": BASE_MOOC2 + "/",
+                                    "Connection": "close" if attempt else None})
             if st == 200 and "singleQuesId" in body:
                 paper = self._parse_paper(body, url)
                 break
@@ -175,6 +181,9 @@ class QuizService:
         if not paper.get("questions"):
             return self._save_raw(account, course, job, paper, STATUS_BROKEN,
                                   "没解析出题目（可能不是题目页）")
+        # 页面 <title> 是「做作业/查看作业」，对用户没意义；用任务点名字（就是测验名）
+        if job.get("name"):
+            paper["title"] = job["name"]
         qid = self._save_raw(account, course, job, paper, STATUS_PENDING, "")
         self._maybe_auto_submit(paper, qid)
         manual = ai.get("manual") or 0
@@ -241,9 +250,23 @@ class QuizService:
             if atm:
                 code = int(atm.group(1))
             typ = TYPE_NAMES.get(code, "single")
+            # 题干里的【单选题】/【简答题】是最可靠的题型信号：
+            # 有些卷子既没有 TiMu data 也没有 answertype input，只靠码值会全判成单选。
+            tag_m = re.search(r"【([^】]{1,8}题)】", seg)
+            if tag_m and TAG_TYPE.get(tag_m.group(1)):
+                typ = TAG_TYPE[tag_m.group(1)]
+                code = {v: k for k, v in TYPE_NAMES.items()}.get(typ, code)
             title_m = re.search(r'<div[^>]*class=["\'][^"\']*Zy_TItle[^"\']*["\'][^>]*>(.*?)</div>\s*</div>', seg, re.I | re.S)
-            title = strip_tags(title_m.group(1)) if title_m else ""
-            title = strip_type_tag(dec(title))
+            raw_title = title_m.group(1) if title_m else ""
+            title = strip_type_tag(dec(strip_tags(raw_title)))
+            # 题干常是「1 【简答题】」这种只有题号和题型标签的壳，去掉后才有意义
+            title = re.sub(r"^[\s\d.、]+", "", title)
+            title = re.sub(r"^【[^】]*】\s*", "", title)
+            # 题干整段是图片（超星很常见）：文字抽不出来，至少把图地址带上，
+            # 前端能直接显示原题，否则用户看到的是空标题。
+            images = re.findall(r'<img[^>]+src=["\']([^"\']+)["\']', raw_title, re.I)
+            if not title:
+                title = "[图片题] 题干是图片，点开原卷查看" if images else ""
             opts = []
             for om in re.finditer(r'<ul[^>]*class=["\'][^"\']*Zy_ulTop[^"\']*["\'][^>]*>(.*?)</ul>', seg, re.I | re.S):
                 for lm in re.finditer(r'<li[^>]*>(.*?)</li>', om.group(1), re.I | re.S):
@@ -256,7 +279,7 @@ class QuizService:
             paper["_page_html"] = body   # 保存抓题页，submit 要从中提取 answerwqbid
         paper["questions"].append({
                 "id": qid, "type": typ, "answer_type": code,
-                "title": title, "options": opts,
+                "title": title, "options": opts, "images": images,
                 "suggestion": "", "answer": "", "manual": False,
                 "confidence": "", "reason": "",
             })
@@ -282,13 +305,17 @@ class QuizService:
                 "manual": manual, "error": ""}
 
     def _claim(self, account, job_id):
-        """同一账号同一 job 已有待处理记录就跳过。"""
+        """同一账号同一 job 已有记录就跳过。
+
+        例外：上一次是 STATUS_BROKEN（抓题失败）时必须允许重试，
+        否则一次 403 就把这个测验永久锁死，答题列表再也刷不出来。
+        """
         row = self.store.one(
             "SELECT id,status FROM th_wk_quiz WHERE account=? AND job_id=? "
             "ORDER BY id DESC LIMIT 1", (account, job_id))
         if not row:
             return True
-        return row["status"] not in (STATUS_PENDING, STATUS_BROKEN)
+        return row["status"] == STATUS_BROKEN
 
     def _maybe_auto_submit(self, paper, qid):
         """auto_* 且全卷过校验达置信度门槛 → 自动提交。"""
@@ -318,6 +345,12 @@ class QuizService:
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         pj = json.dumps(paper or {}, ensure_ascii=False)
         title = (paper or {}).get("title") or job.get("name") or "章节测验"
+        if status == STATUS_PENDING:
+            # 同一个测验重抓成功：把之前失败/待确认的旧行清掉，
+            # 否则列表里同一个测验会出现两条（一条 5 一条 1）。已提交的不动。
+            self.store.execute(
+                "DELETE FROM th_wk_quiz WHERE account=? AND job_id=? AND status IN (?,?)",
+                (account, job.get("jobId", ""), STATUS_PENDING, STATUS_BROKEN))
         cur = self.store.execute(
             "INSERT INTO th_wk_quiz(account,course_id,course_name,job_id,title,paper_json,status,error_message,create_time,update_time) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
