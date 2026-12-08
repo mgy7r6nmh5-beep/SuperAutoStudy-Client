@@ -148,8 +148,6 @@ def validate_answer(q, raw):
     return raw
 
 
-_NUM_RE = re.compile(r"^\s*(\d{1,2})\s*[.、)）]\s*")
-
 # 题号标记：一1. / 1. / 1、 / (1) / 一、。「2.5」这种小数不算（后面紧跟数字就不算题号）
 _MARK_SPLIT_RE = re.compile(
     r"(?:[一二三四五六七八九十]\s*\d{1,2}\s*[.、)）]"   # 一1. 大题号 + 小题号
@@ -176,17 +174,6 @@ def _pieces(text):
             continue
         out.append(p)
     return out
-
-
-def _strip_num(p):
-    """去掉模型自己加的「1.」前缀。像「1.5」这种小数不能动。"""
-    m = _NUM_RE.match(p)
-    if not m:
-        return p
-    rest = p[m.end():].strip()
-    if not rest or rest.isdigit():
-        return p
-    return rest
 
 
 def _split_fill(raw):
