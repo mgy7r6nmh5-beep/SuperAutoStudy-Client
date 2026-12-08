@@ -165,9 +165,9 @@
 
 | 文件 | 大小 | SHA256 |
 |---|---|---|
-| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `abdbf0d791f552378e2d6d07baf58ad59a9aa5431e856fe7ea8d721ad9c9a141` |
-| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `8eb382c40bf3976302c7eace6072a5d76ccfc9d9cc6843c363099eb4b05f9367` |
-| `SuperAutoStudy-client-1.0.23.zip` | 818.3 KB | `0c8773ffce0e47dbc7640b5b753ec0d5e9067669eda5822b65fa77c4870d1182` |
+| `SuperAutoStudy-Setup-1.0.23.exe` | 10.1 MB | `5af2f14e633fa6db8ef14216b7e7bf8718a09ab563316a90e2c6f3753bddc9d3` |
+| `SuperAutoStudy-portable-1.0.23.zip` | 11.9 MB | `21e68373864bfcf8003f1bab34c959b32c2d79c9f4f84f665055d3619a2aa735` |
+| `SuperAutoStudy-client-1.0.23.zip` | 818.3 KB | `a7c9121854027e31bce4555fd64bb3994f11c957bbd3e38c5a9dcd2f7d79004f` |
 | `SuperAutoStudy-ocr-1.0.23.zip` | 42.4 MB | `098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e` |
 
 便携包与安装包内容一致（自带 Python 3.13 运行时，846 个文件），

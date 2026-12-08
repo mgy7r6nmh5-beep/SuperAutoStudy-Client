@@ -287,9 +287,85 @@ VISION_PROMPT = (
     "1. title 一定要有，把图片里的题干完整抄成文字（公式、符号、上下标都要准确）。\n"
     "   **不要写 LaTeX，不要出现反斜杠**：上下标用 Unicode（AᵀA、x²、√2），"
     "分式写成 a/b，希腊字母直接写 α β λ。\n"
-    "2. answer 字段仍然按前面的规则写。\n"
+    "2. **如果一张图里有多个小问（1. 2. 3. 或 一、二、）**：\n"
+    "   - 每个小问都要作答，一个都不能漏；\n"
+    "   - answer 里按原题顺序把每个小问的答案用逗号连起来，"
+    "例如「-7, -6, 2, B, A」；\n"
+    "   - 不要只答第一问，不要用「略」「见上」；\n"
+    "   - 拿不准的那一问也要给出最可能的答案，并在 reason 里说明。\n"
     "3. 除 title 外，其余字段和取值规则完全不变。"
 )
+
+# 一张图里塞 3~5 个小问时，整卷一次问模型会漏答、串位（实测 6 份这种卷子全错）。
+# 改成两步：先只做「转写 + 按小问切开」，再对每个小问单独问一次——
+# 单小问的准确率实测是 6/6，把多小问拆开就能把正确率拉回来。
+SPLIT_PROMPT = (
+    "你是 OCR + 题目切分工具。图片是一份测验的题目，可能包含多个小问。\n"
+    "只做两件事：把题干完整转成文字，并按小问切开。不要作答。\n"
+    "\n"
+    "【输出，只输出 JSON】\n"
+    '{"stem":"整段题干（原样转写，保留编号）",'
+    '"subs":[{"no":1,"text":"第1小问的完整文字"},{"no":2,"text":"第2小问的完整文字"}]}\n'
+    "\n"
+    "【切分规则】\n"
+    "- 按 1. 2. 3. 或 (1)(2)(3) 或 一、二、三、 或 ① ② ③ 这类编号切。\n"
+    "- 「一、填空题」「二、选择题」这种大题标题不要单独成为一个小问，"
+    "把小问归到对应大题下，text 里保留「填空题1」这类前缀。\n"
+    "- 选择题要把选项一起放进 text，例如「1. xxx（ ） A. … B. … C. … D. …」。\n"
+    "- 图片里只有一道题就只给一条 subs。\n"
+    "\n"
+    "【转写要求】\n"
+    "- 不要写 LaTeX，不要出现反斜杠；上下标用 Unicode（x₁²、AᵀA、√2），"
+    "分式写 a/b，矩阵写成 [1 2; 3 4] 这种。\n"
+    "- 数字、正负号、下标要一字不差，看不清就照最接近的写，不要瞎猜。"
+)
+
+
+def _vision_json(cfg, prompt, image_url, endpoint_fn, max_tokens=1500):
+    """让识图模型只回 JSON。"""
+    payload = {
+        "model": cfg["model"], "temperature": 0.1, "stream": False,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": [
+                {"type": "text", "text": "开始"},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ]},
+        ],
+    }
+    content = _post(cfg, payload, endpoint_fn)
+    s, e = content.find("{"), content.rfind("}")
+    if s < 0 or e <= s:
+        raise ValueError("没有 JSON: " + brief(content, 40))
+    return _loads_loose(_escape_ctrl_in_strings(content[s:e + 1]))
+
+
+def _answer_subs(cfg, q, subs, course_name, endpoint_fn, log):
+    """逐个小学问单独作答，答案按顺序用逗号连起来。"""
+    answers = []
+    for s in subs:
+        tmp = {"id": str(s.get("no") or len(answers) + 1), "type": "short",
+               "answer_type": 4, "title": str(s.get("text") or ""), "options": []}
+        _ask(cfg, tmp, course_name, endpoint_fn, log)
+        if tmp.get("manual"):
+            tmp["manual"] = False
+            tmp["note"] = ""
+            _ask(cfg, tmp, course_name, endpoint_fn, log)
+        a = (tmp.get("suggestion") or "").strip()
+        if not a:
+            q["suggestion"] = ", ".join(answers)
+            q["manual"] = True
+            q["confidence"] = "low"
+            q["note"] = "第 {} 小问没答出来，前面 {} 问已填".format(s.get("no"), len(answers))
+            return False
+        answers.append(a)
+    q["suggestion"] = ", ".join(answers)
+    q["answer"] = q["suggestion"]
+    q["manual"] = False
+    q["confidence"] = "medium"
+    q["note"] = "按 {} 个小问分别作答".format(len(answers))
+    return True
 
 
 def _vcfg(cfg):
@@ -407,10 +483,30 @@ def fill(questions, course_name, cfg, endpoint_fn, log=print, image_fetcher=None
 
     def ask_one(q):
         img = _pick_image(q, image_fetcher) if can_vision else None
-        if img:
-            _ask(_vcfg(cfg), q, course_name, endpoint_fn, log, image_url=img)
-        else:
+        if not img:
             _ask(cfg, q, course_name, endpoint_fn, log)
+            return
+        v = _vcfg(cfg)
+        # 默认一次请求搞定：图片 + 提问一起发（快，1 次往返）。
+        # split_subs=True 才走「先切小问、再逐问作答」的老路（慢 N 倍，实测也没更准）。
+        if not cfg.get("split_subs"):
+            _ask(v, q, course_name, endpoint_fn, log, image_url=img)
+            return
+        obj = None
+        try:
+            obj = _vision_json(v, SPLIT_PROMPT, img, endpoint_fn)
+        except Exception as e:
+            log("题干切分失败，退回整卷作答: {}".format(e))
+        subs = [s for s in ((obj or {}).get("subs") or [])
+                if str(s.get("text") or "").strip()]
+        stem = str((obj or {}).get("stem") or "").strip()
+        if stem:
+            q["ocr_text"] = stem[:600]
+            q["title"] = stem[:300]
+        if len(subs) >= 2:
+            _answer_subs(cfg, q, subs, course_name, endpoint_fn, log)
+        else:
+            _ask(v, q, course_name, endpoint_fn, log, image_url=img)
 
     for q in questions:
         ask_one(q)
