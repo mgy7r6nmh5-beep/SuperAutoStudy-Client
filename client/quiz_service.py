@@ -498,7 +498,8 @@ class QuizService:
         ok = st == 200 and ('"status":true' in body.replace(" ", "") or '"status":"true"' in body.replace(" ", ""))
         if ok:
             paper["submitted_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            self.store.execute("UPDATE th_wk_quiz SET status=?,paper_json=?,update_time=? WHERE id=?",
+            self.store.execute("UPDATE th_wk_quiz SET status=?,paper_json=?,"
+                               "error_message=NULL,update_time=? WHERE id=?",
                                (STATUS_SUBMITTED, json.dumps(paper, ensure_ascii=False),
                                 time.strftime("%Y-%m-%d %H:%M:%S"), qid))
         else:
