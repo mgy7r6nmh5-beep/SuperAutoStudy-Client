@@ -53,12 +53,26 @@ _force_utf8_stdio()
 
 # 本地接口令牌：写接口必须带上，防止本机其他程序/网页随便调登录、改配置。
 # 写一份到 client/.local_token，桌面端拿它拼启动 URL。
-LOCAL_TOKEN = secrets.token_hex(16)
-try:
-    with open(TOKEN_PATH, "w", encoding="utf-8") as _tf:
-        _tf.write(LOCAL_TOKEN)
-except Exception:
-    pass
+# 注意要沿用已有令牌：OTA 重启时新进程会先 import server，如果这里重新生成，
+# 正在退出的旧实例内存里还是旧令牌，文件却是新的，桌面端拿到的就对不上。
+def _load_or_create_token():
+    try:
+        with open(TOKEN_PATH, encoding="utf-8") as f:
+            t = f.read().strip()
+        if len(t) >= 16:
+            return t
+    except Exception:
+        pass
+    t = secrets.token_hex(16)
+    try:
+        with open(TOKEN_PATH, "w", encoding="utf-8") as f:
+            f.write(t)
+    except Exception:
+        pass
+    return t
+
+
+LOCAL_TOKEN = _load_or_create_token()
 
 # 桌面端回退到浏览器模式时靠它等待退出
 EXIT = threading.Event()
