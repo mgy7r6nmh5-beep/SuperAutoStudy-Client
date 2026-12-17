@@ -15,6 +15,7 @@ import os
 import random
 import re
 import sqlite3
+import ssl
 import threading
 import time
 import urllib.error
@@ -285,14 +286,24 @@ class Store:
 
 # ------------------------------------------------------------------ HTTP
 
+def make_ssl_context():
+    """HTTPS 上下文：默认校验证书（BUG-011）。
+
+    以前全局设成 CERT_NONE，HTTPS 等于没有身份校验，Cookie/密码可能被中间人截走。
+    只有明确设了环境变量 SAT_INSECURE_TLS=1（比如内网代理自签证书）才退回不校验。
+    """
+    ctx = ssl.create_default_context()
+    if os.environ.get("SAT_INSECURE_TLS") == "1":
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 class ChaoxingClient:
-    """超星协议客户端。不验证证书（与 Java trustAllCerts 一致）。"""
+    """超星协议客户端。默认校验证书。"""
 
     def __init__(self, cookies):
-        import ssl
-        self.ctx = ssl.create_default_context()
-        self.ctx.check_hostname = False
-        self.ctx.verify_mode = ssl.CERT_NONE
+        self.ctx = make_ssl_context()
         self.cookies = cookie_to_dict(cookies) if isinstance(cookies, str) else dict(cookies)
 
     def request(self, url, data=None, headers=None, timeout=20, method=None):
@@ -543,7 +554,7 @@ class StudyEngine:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="study-engine")
+        self._thread = threading.Thread(target=self._run, daemon=False, name="study-engine")
         self._thread.start()
         self.log("引擎已启动（单线程）")
 

@@ -31,6 +31,7 @@ class SelfHealer:
         self._last_verified_id = None
         self._thread = None
         self._running = False
+        self._stop_evt = threading.Event()
 
     # ---------------- 启动自愈
     def recover(self):
@@ -105,17 +106,26 @@ class SelfHealer:
         if self._thread and self._thread.is_alive():
             return
         self._running = True
+        self._stop_evt.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True, name="self-heal")
         self._thread.start()
         self.log("自愈定时复核已启动（每 5 分钟）")
 
-    def stop(self):
+    def stop(self, timeout=2.0):
         self._running = False
+        self._stop_evt.set()
+        t = self._thread
+        if t and t.is_alive() and t is not threading.current_thread():
+            try:
+                t.join(timeout=timeout)
+            except Exception:
+                pass
 
     def _loop(self):
         # 启动后先等 5 分钟再第一次复核，不和刚启动的刷课抢额度
         while self._running:
-            time.sleep(300)
+            if self._stop_evt.wait(300):
+                break
             if not self._running:
                 break
             try:

@@ -297,9 +297,11 @@ class QuizService:
             return hit
         try:
             st, raw = self.net.get_raw(url, {"Referer": BASE_MOOC2 + "/"})
-        except Exception:
+        except Exception as e:
+            self._log("[quiz] 取题干图片失败: {}".format(e))
             return None
         if st != 200 or not raw or len(raw) > 6 * 1024 * 1024:
+            self._log("[quiz] 题干图片异常: HTTP {} len={}".format(st, len(raw or b"")))
             return None
         head = raw[:8]
         if head.startswith(b"\x89PNG"):

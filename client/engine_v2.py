@@ -35,6 +35,7 @@ import extras
 from engine import (REPORT_MAX_RETRIES, Store, UA, SEC_CH_UA, VIDEO_REFERER, BASE_MOOC1, BASE_MOOC2,
                     get_enc, cookie_to_dict, cookie_header, now_ms,
                     parse_chapter_pending, parse_course_card, parse_rt_candidates,
+                    make_ssl_context,
                     STEP_SECONDS, MAX_ROUNDS, MAX_AUTO_RETRY, RISK_MIN_MS, RISK_MAX_MS,
                     RISK_WAIT_MAX_MS, PENDING, PROCESSING, QUEUE, FINISHED, ABNORMAL,
                     STATUS_TEXT)
@@ -132,9 +133,7 @@ class NetClient:
     """带强制超时的 HTTP 客户端。任何请求都不会无限阻塞。"""
 
     def __init__(self, cookies, timeout=25, account=None, store=None):
-        self.ctx = ssl.create_default_context()
-        self.ctx.check_hostname = False
-        self.ctx.verify_mode = ssl.CERT_NONE
+        self.ctx = make_ssl_context()
         self.cookies = cookie_to_dict(cookies) if isinstance(cookies, str) else dict(cookies)
         self.timeout = timeout
         # cookie 变更落库（对齐 Java saveFromResponse → updateWkUserCookies）
@@ -520,7 +519,9 @@ class StudyEngine2:
         except Exception as e:
             self.log("崩溃恢复失败: {}".format(e))
         self.running = True
-        self.thread = threading.Thread(target=self._loop, daemon=True, name="engine-v2")
+        # 刷课线程不用 daemon：退出时必须由 stop()/shutdown_all() 收尾，
+        # 防止 SQLite 写一半或进度没上报（BUG-012）
+        self.thread = threading.Thread(target=self._loop, daemon=False, name="engine-v2")
         self.thread.start()
         self.log("引擎 v2 启动")
 

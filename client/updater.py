@@ -228,6 +228,8 @@ class Updater:
         self.root = root                      # 部署根目录（含 launch.cmd 的那层）
         # 完整安装前停掉后端 / MySQL 的回调（server.py 注入）；None = 不停
         self._service_stopper = service_stopper
+        # 进程退出前的收尾回调（停引擎、等后台线程，server.py 注入）
+        self.on_exit = None
         self._lock = threading.RLock()
         self.state = {
             "current": CURRENT_VERSION,
@@ -528,6 +530,11 @@ class Updater:
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=flags, close_fds=True)
             time.sleep(1.5)        # 给哨兵留一点启动时间
+            if self.on_exit:
+                try:
+                    self.on_exit()
+                except Exception:
+                    pass
             os._exit(0)            # 后面的清理/重启都交给哨兵，finally 不执行
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -585,14 +592,39 @@ class Updater:
                 self._log("重启失败：%s" % self.state["error"])
             return False
         time.sleep(0.3)
+        # 重启前让引擎/后台线程收尾，别直接杀进程（BUG-012）
+        if self.on_exit:
+            try:
+                self.on_exit()
+            except Exception as exc:
+                self._log("退出收尾失败（继续重启）：%s" % exc)
         os._exit(0)
 
 
-def start_auto_check(updater, log=print):
+class _AutoCheckHandle:
+    """自动检查更新的后台线程句柄，支持 stop() 优雅退出（BUG-012）。"""
+
+    def __init__(self, thread, stop_event):
+        self.thread = thread
+        self._evt = stop_event
+
+    def stop(self, timeout=2.0):
+        self._evt.set()
+        if self.thread and self.thread.is_alive():
+            try:
+                self.thread.join(timeout=timeout)
+            except Exception:
+                pass
+
+
+def start_auto_check(updater, log=print, stop_event=None):
     """后台线程：启动后延迟查一次，之后每 6 小时一次。只记状态，不自动安装。"""
+    evt = stop_event or threading.Event()
+
     def loop():
-        time.sleep(AUTO_CHECK_DELAY)
-        while True:
+        if evt.wait(AUTO_CHECK_DELAY):
+            return
+        while not evt.is_set():
             try:
                 updater.check(force=True)
             except Exception as exc:
@@ -600,7 +632,9 @@ def start_auto_check(updater, log=print):
                     log("[updater] 自动检查失败: %s" % exc)
                 except Exception:
                     pass
-            time.sleep(AUTO_CHECK_INTERVAL)
+            if evt.wait(AUTO_CHECK_INTERVAL):
+                break
+
     t = threading.Thread(target=loop, daemon=True, name="ota-check")
     t.start()
-    return t
+    return _AutoCheckHandle(t, evt)

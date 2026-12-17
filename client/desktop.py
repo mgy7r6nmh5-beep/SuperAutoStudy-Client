@@ -89,6 +89,10 @@ def fallback_to_browser(port, reason):
     try:
         import server as _svc
         _svc.EXIT.wait()
+        try:
+            _svc.shutdown_all()
+        except Exception:
+            pass
     except Exception:
         try:
             while True:
@@ -246,6 +250,11 @@ def main():
             _upd.clear_journal(ROOT)
     except Exception:
         pass
+    # 定时检查更新（和 server.main 一样，桌面入口自建服务时也得启）
+    try:
+        svc.start_auto_update_check()
+    except Exception as _ue:
+        print("[desktop] 自动检查更新启动失败: {}".format(_ue))
 
     try:
         import webview
@@ -273,6 +282,11 @@ def main():
     finally:
         if httpd is not None:
             httpd.shutdown()
+        try:
+            import server as _svc
+            _svc.shutdown_all()
+        except Exception:
+            pass
     return 0
 
 

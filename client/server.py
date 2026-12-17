@@ -76,6 +76,11 @@ LOCAL_TOKEN = _load_or_create_token()
 
 # 桌面端回退到浏览器模式时靠它等待退出
 EXIT = threading.Event()
+# 进程级退出信号：后台线程都盯着它，正常退出时能收尾（BUG-012）
+SHUTDOWN = threading.Event()
+_THREADS = []
+_THREADS_LOCK = threading.Lock()
+_AUTO_CHECK = {"handle": None}
 
 # ---- 导入本地模块
 import engine
@@ -108,6 +113,13 @@ def _log(msg):
         pass
 
 
+def _api_err(stage, e):
+    """统一接口错误：带 error_type / stage，并把完整堆栈写日志（BUG-013）。"""
+    _log("接口 {} 异常: {}\n{}".format(stage, e, traceback.format_exc()))
+    return {"ok": False, "code": 500, "error": str(e),
+            "error_type": type(e).__name__, "stage": stage}
+
+
 def _spawn(name, fn):
     """后台线程统一入口：异常必须落到日志里，不能静默死掉（BUG-004）。"""
     def _run():
@@ -116,8 +128,44 @@ def _spawn(name, fn):
         except Exception:
             _log("后台线程 {} 异常:\n{}".format(name, traceback.format_exc()))
     t = threading.Thread(target=_run, daemon=True, name=name)
+    with _THREADS_LOCK:
+        _THREADS.append(t)
     t.start()
     return t
+
+
+def shutdown_all():
+    """按顺序收尾：停引擎 → 停后台线程 → 清防休眠（BUG-012）。
+
+    /api/exit、窗口关闭、更新重启都走这里，避免进程被直接杀掉导致
+    SQLite 写入中断或更新文件只替换一半。
+    """
+    SHUTDOWN.set()
+    try:
+        ENGINE.stop()
+    except Exception as e:
+        _log("停止引擎失败: {}".format(e))
+    try:
+        HEALER.stop()
+    except Exception as e:
+        _log("停止自愈线程失败: {}".format(e))
+    if _AUTO_CHECK["handle"] is not None:
+        try:
+            _AUTO_CHECK["handle"].stop()
+        except Exception:
+            pass
+    cur = threading.current_thread()
+    for t in list(_THREADS):
+        if t.is_alive() and t is not cur:
+            try:
+                t.join(timeout=3)
+            except Exception:
+                pass
+    try:
+        _set_execution_state(_ES_CONTINUOUS)
+    except Exception:
+        pass
+    _log("后台线程已收尾，进程退出")
 
 
 ENGINE = engine_v2.StudyEngine2(STORE, log_fn=_log,
@@ -384,6 +432,23 @@ def update_public_state():
 ENGINE.ctx.quiz_prepare = quiz_on_workid
 
 VERSION = getattr(_updater_mod, "CURRENT_VERSION", "") if UPDATER is not None else ""
+if UPDATER is not None:
+    UPDATER.on_exit = lambda: shutdown_all()
+
+
+def start_auto_update_check():
+    if UPDATER is None:
+        return
+    try:
+        _AUTO_CHECK["handle"] = _updater_mod.start_auto_check(
+            UPDATER, log=_log, stop_event=SHUTDOWN)
+    except TypeError:
+        try:
+            _AUTO_CHECK["handle"] = _updater_mod.start_auto_check(UPDATER)
+        except Exception as e:
+            _log("自动检查更新启动失败: {}".format(e))
+    except Exception as e:
+        _log("自动检查更新启动失败: {}".format(e))
 
 # 任务点扫描缓存：5 分钟内重复查看秒开
 _POINTS_CACHE = {}   # courseId -> {"at": ts, "data": {...}}
@@ -412,14 +477,18 @@ def _set_execution_state(flags):
 
 
 def keep_awake_loop():
-    while True:
+    while not SHUTDOWN.is_set():
         if SETTINGS.data.get("keep_awake"):
             if _set_execution_state(_ES_CONTINUOUS | _ES_SYSTEM | _ES_AWAY):
                 _KEEP_AWAKE["active"] = True
         else:
             _set_execution_state(_ES_CONTINUOUS)
             _KEEP_AWAKE["active"] = False
-        time.sleep(25)
+        SHUTDOWN.wait(25)
+    try:
+        _set_execution_state(_ES_CONTINUOUS)
+    except Exception:
+        pass
 
 
 def start_keep_awake_thread():
@@ -627,7 +696,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "code": 200,
                                    "courses": courses, "data": courses})
             except Exception as e:
-                return self._json({"ok": False, "code": 500, "msg": str(e), "error": str(e)})
+                return self._json(_api_err("courses", e))
 
         if p == "/api/points":
             cid = (q.get("courseId") or [""])[0]
@@ -696,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                     _POINTS_CACHE[cid] = {"at": now, "data": data}
                 return self._json({"code": 200, "data": data})
             except Exception as e:
-                return self._json({"code": 500, "msg": str(e), "error": str(e)})
+                return self._json(_api_err("points", e))
 
         if p == "/api/ocr/status":
             return self._json({"ok": True, **ocr_installer.status()})
@@ -744,7 +813,7 @@ class Handler(BaseHTTPRequestHandler):
                 info = UPDATER.check(force=force)
                 return self._json({"ok": True, "info": info})
             except Exception as e:
-                return self._json({"ok": False, "error": str(e)})
+                return self._json(_api_err("update/check", e))
 
         return self._json({"ok": False, "error": "not found"}, 404)
 
@@ -754,7 +823,15 @@ class Handler(BaseHTTPRequestHandler):
             # 浏览器回退模式没有窗口可关，给界面一个正经的退出入口（BUG-009）
             EXIT.set()
             self._json({"ok": True, "messages": ["程序即将退出"]})
-            threading.Timer(0.6, lambda: os._exit(0)).start()
+
+            def _bye():
+                try:
+                    shutdown_all()
+                except Exception:
+                    pass
+                os._exit(0)
+
+            threading.Timer(0.4, _bye).start()
             return
 
         if p == "/api/service/start":
@@ -796,7 +873,7 @@ class Handler(BaseHTTPRequestHandler):
                 n = migration.migrate(force=True)
                 return self._json({"ok": True, "imported": n})
             except Exception as e:
-                return self._json({"ok": False, "error": str(e)})
+                return self._json(_api_err("migrate", e))
 
         if p == "/api/ai-config":
             cfg = save_ai_config(body)
@@ -884,9 +961,7 @@ class Handler(BaseHTTPRequestHandler):
                 "forbidotherlogin": "0", "validate": "", "doubleFactorLogin": "0",
                 "independentId": "0"}).encode()
             import ssl
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+            ctx = engine.make_ssl_context()
             req = urllib.request.Request("https://passport2.chaoxing.com/fanyalogin",
                                          data=form, headers={"User-Agent": engine.UA,
                                          "Content-Type": "application/x-www-form-urlencoded"})
@@ -907,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "courses": [
                 {"courseId": c["courseId"], "title": c.get("title", "")} for c in courses]})
         except Exception as e:
-            return self._json({"ok": False, "error": "{}: {}".format(type(e).__name__, e)})
+            return self._json(_api_err("login", e))
 
     def _do_enroll(self, body):
         user = STORE.get_user()
@@ -928,13 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     start_keep_awake_thread()
-    if UPDATER is not None:
-        try:
-            _updater_mod.start_auto_check(UPDATER, log=_log)
-        except TypeError:
-            _updater_mod.start_auto_check(UPDATER)
-        except Exception:
-            pass
+    start_auto_update_check()
     srv = ThreadingHTTPServer(("127.0.0.1", CLIENT_PORT), Handler)
     _log("服务已启动 127.0.0.1:{}（Python 单体，无 MySQL/Java）".format(CLIENT_PORT))
     # 打开程序只初始化，不自动开刷；由用户在界面点「启动引擎」开始。
@@ -944,7 +1013,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        ENGINE.stop()
+        shutdown_all()
 
 
 if __name__ == "__main__":
