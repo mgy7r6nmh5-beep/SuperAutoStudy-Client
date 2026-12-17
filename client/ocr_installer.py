@@ -22,9 +22,9 @@ ROOT = os.path.dirname(BASE_DIR)
 SITE_PACKAGES = os.path.join(ROOT, "python", "Lib", "site-packages")
 
 # 组件文件名与校验值（发版时同步）
-OCR_ASSET = "SuperAutoStudy-ocr-1.0.23.zip"
+OCR_ASSET = "SuperAutoStudy-ocr-1.0.24.zip"
 OCR_SHA256 = "098a0d349936c85bc9e5261bb0ef4029c318e53988d0762fa59fa1db0717027e"
-RELEASE_TAG = "v1.0.23"
+RELEASE_TAG = "v1.0.24"
 REPO = "mgy7r6nmh5-beep/SuperAutoStudy-Client"
 
 MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
