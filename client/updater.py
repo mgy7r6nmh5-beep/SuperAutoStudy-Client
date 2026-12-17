@@ -43,6 +43,69 @@ API_BASE = "https://api.github.com"
 USER_AGENT = "SuperAutoStudy-Updater"
 
 CLIENT_ASSET_RE = re.compile(r"SuperAutoStudy-client-.*\.zip$", re.I)
+
+# 更新日志（BUG-010）：替换文件前写一份，新版本正常起来后由 desktop 清掉；
+# 起不来就按它回滚到备份。
+JOURNAL_NAME = "_update_journal.json"
+# 回滚时这些文件不能动：数据库、设置、本地令牌都是更新之后的新数据
+_KEEP_ON_ROLLBACK = ("data.db", "data.db-wal", "data.db-shm", "settings.json",
+                     ".local_token", "engine.log", ".migrated_v1023")
+
+
+def journal_path(root):
+    return os.path.join(root, JOURNAL_NAME)
+
+
+def read_journal(root):
+    try:
+        with open(journal_path(root), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def write_journal(root, data):
+    p = journal_path(root)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, p)
+
+
+def clear_journal(root):
+    try:
+        os.remove(journal_path(root))
+    except OSError:
+        pass
+
+
+def rollback_client(root, backup):
+    """把 client/ 从备份恢复，保留数据库和设置。返回是否成功。"""
+    if not backup or not os.path.isdir(backup):
+        return False
+    client_dir = os.path.join(root, "client")
+    if not os.path.isdir(client_dir):
+        return False
+    try:
+        for name in os.listdir(backup):
+            if name in _KEEP_ON_ROLLBACK:
+                continue
+            src = os.path.join(backup, name)
+            dst = os.path.join(client_dir, name)
+            if os.path.isdir(src):
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst, ignore_errors=True)
+                shutil.copytree(src, dst)
+            else:
+                shutil.copy2(src, dst)
+        # 清掉回滚后残留的字节码缓存
+        for dp, dn, fn in os.walk(client_dir):
+            if os.path.basename(dp) == "__pycache__":
+                shutil.rmtree(dp, ignore_errors=True)
+        return True
+    except Exception:
+        return False
 SETUP_ASSET_RE = re.compile(r"SuperAutoStudy-Setup-.*\.exe$", re.I)
 
 CHECK_CACHE_SECONDS = 3600        # 检查结果缓存：启动时查一次，之后最多每小时一次
@@ -384,6 +447,13 @@ class Updater:
                 self._log("已备份到 %s" % os.path.basename(backup))
 
             self._set_phase("替换文件")
+            # 先落一份更新日志：替换到一半崩了/新版本起不来，下次启动能回滚
+            try:
+                write_journal(self.root, {
+                    "phase": "applying", "backup": os.path.basename(backup),
+                    "from": CURRENT_VERSION, "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+            except Exception as _je:
+                self._log("写更新日志失败（继续更新）: %s" % _je)
             for rel, data in staged:
                 dest = os.path.join(self.root, rel.replace("/", os.sep))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -444,6 +514,11 @@ class Updater:
 
             log = os.path.join(self.root, "_update_setup.log")
             self._set_phase("启动安装器")
+            try:
+                write_journal(self.root, {"phase": "setup", "from": CURRENT_VERSION,
+                                          "time": time.strftime("%Y-%m-%d %H:%M:%S")})
+            except Exception:
+                pass
             self._log("已交给哨兵进程安装，客户端即将退出并自动重启…")
             flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
                      | subprocess.CREATE_NO_WINDOW)

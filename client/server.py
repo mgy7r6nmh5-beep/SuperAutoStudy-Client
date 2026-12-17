@@ -15,10 +15,12 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +33,35 @@ CLIENT_PORT = 3080
 SETTINGS_PATH = os.path.join(BASE_DIR, "settings.json")
 UPDATE_DIR = os.path.join(ROOT, "_update")
 LOG_PATH = os.path.join(BASE_DIR, "engine.log")
+TOKEN_PATH = os.path.join(BASE_DIR, ".local_token")
+
+
+def _force_utf8_stdio():
+    """Windows 控制台默认 GBK，日志里出现「•」这类字符时 print 会抛
+    UnicodeEncodeError，异常顺着 log 回调把刷课任务直接打断。统一改成 UTF-8。"""
+    for name in ("stdout", "stderr"):
+        f = getattr(sys, name, None)
+        if f is None:
+            continue
+        try:
+            f.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_force_utf8_stdio()
+
+# 本地接口令牌：写接口必须带上，防止本机其他程序/网页随便调登录、改配置。
+# 写一份到 client/.local_token，桌面端拿它拼启动 URL。
+LOCAL_TOKEN = secrets.token_hex(16)
+try:
+    with open(TOKEN_PATH, "w", encoding="utf-8") as _tf:
+        _tf.write(LOCAL_TOKEN)
+except Exception:
+    pass
+
+# 桌面端回退到浏览器模式时靠它等待退出
+EXIT = threading.Event()
 
 # ---- 导入本地模块
 import engine
@@ -41,16 +72,38 @@ import ocr_installer
 import self_heal
 
 STORE = engine.Store(os.path.join(BASE_DIR, "data.db"))
+# 账号密码不再落库，启动时把旧版本存下的明文清掉（BUG-007）
+try:
+    STORE.purge_passwords()
+except Exception as _pe:
+    pass
 
 
 def _log(msg):
     line = "{} {}".format(time.strftime("%Y-%m-%d %H:%M:%S"), msg)
-    print("[server] " + msg, flush=True)
+    # 日志本身绝不能抛异常：以前 print 在 GBK 控制台遇到「•」直接炸，
+    # 任务跟着挂掉（BUG-001）
+    try:
+        print("[server] " + msg, flush=True)
+    except Exception:
+        pass
     try:
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
+
+
+def _spawn(name, fn):
+    """后台线程统一入口：异常必须落到日志里，不能静默死掉（BUG-004）。"""
+    def _run():
+        try:
+            fn()
+        except Exception:
+            _log("后台线程 {} 异常:\n{}".format(name, traceback.format_exc()))
+    t = threading.Thread(target=_run, daemon=True, name=name)
+    t.start()
+    return t
 
 
 ENGINE = engine_v2.StudyEngine2(STORE, log_fn=_log,
@@ -254,7 +307,7 @@ except Exception as _he_exc:
 def _heal_with_net():
     HEALER._net_factory = _quiz_net
     HEALER.start()
-threading.Thread(target=_heal_with_net, daemon=True, name="heal-init").start()
+_spawn("heal-init", _heal_with_net)
 
 # 旧数据迁移：放后台线程，避免临时启动 mysqld 阻塞服务启动
 def _bg_migrate():
@@ -262,10 +315,15 @@ def _bg_migrate():
         n = migration.migrate()
         if n:
             _log("旧数据迁移完成: {} 条".format(n))
+        # 迁移可能把旧库里的明文密码带进来，清掉
+        try:
+            STORE.purge_passwords()
+        except Exception:
+            pass
     except Exception as _mig_exc:
         _log("数据迁移失败（不影响启动）: {}".format(_mig_exc))
 
-threading.Thread(target=_bg_migrate, daemon=True, name="migrate").start()
+_spawn("migrate", _bg_migrate)
 
 
 def quiz_on_workid(course, job, account, job_info):
@@ -311,6 +369,8 @@ def update_public_state():
 
 ENGINE.ctx.quiz_prepare = quiz_on_workid
 
+VERSION = getattr(_updater_mod, "CURRENT_VERSION", "") if UPDATER is not None else ""
+
 # 任务点扫描缓存：5 分钟内重复查看秒开
 _POINTS_CACHE = {}   # courseId -> {"at": ts, "data": {...}}
 _POINTS_LOCK = threading.Lock()
@@ -353,7 +413,7 @@ def start_keep_awake_thread():
         _KEEP_AWAKE["supported"] = _set_execution_state(_ES_CONTINUOUS)
     except Exception:
         _KEEP_AWAKE["supported"] = False
-    threading.Thread(target=keep_awake_loop, daemon=True, name="keep-awake").start()
+    _spawn("keep-awake", keep_awake_loop)
 
 
 # ------------------------------------------------------------------ 状态
@@ -378,7 +438,8 @@ def build_state():
     rows = STORE.live_rows()
 
     state = {
-        "services": {"engine": running, "backend": running, "root": ROOT, "log": LOG_PATH},
+        "services": {"engine": running, "backend": running, "root": ROOT, "log": LOG_PATH,
+                     "version": VERSION, "pid": os.getpid()},
         "engine": snap,
         "account": {"account": user["account"], "logged_in": bool(user.get("cookies"))} if user else None,
         "stats": {"total": len(rows), "running": 0, "done": 0, "failed": 0, "pending": 0},
@@ -473,20 +534,53 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         p, q = u.path, urllib.parse.parse_qs(u.query)
+        # 桌面端用 ?t=<token> 打开页面，这里下发一个 HttpOnly 的同站 cookie，
+        # 之后前端 fetch 自动带上，写接口靠它鉴权（BUG-006）
+        if (q.get("t") or [""])[0] == LOCAL_TOKEN:
+            self._pending_cookie = "sat_token={}; Path=/; HttpOnly; SameSite=Strict".format(LOCAL_TOKEN)
         if p.startswith("/api/"):
             return self._get_api(p, q)
         self._static(p)
 
+    def _authorized(self):
+        """写接口必须带令牌：X-Local-Token 头或 sat_token cookie。"""
+        tok = self.headers.get("X-Local-Token") or ""
+        if not tok:
+            m = re.search(r"(?:^|;\s*)sat_token=([^;]+)", self.headers.get("Cookie") or "")
+            tok = m.group(1) if m else ""
+        if not tok or not secrets.compare_digest(tok, LOCAL_TOKEN):
+            return False
+        # 浏览器跨站请求会带 Origin，必须是自己这个源
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            host = (self.headers.get("Host") or "").strip()
+            if origin not in ("http://" + host, "https://" + host):
+                return False
+        return True
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        ck = getattr(self, "_pending_cookie", None)
+        if ck:
+            self.send_header("Set-Cookie", ck)
+            self._pending_cookie = None
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        if not self._authorized():
+            return self._json({"ok": False, "error": "forbidden: 缺少本地令牌"}, 403)
         self._post_api(u.path, self._body())
 
     def do_PATCH(self):
         u = urllib.parse.urlparse(self.path)
+        if not self._authorized():
+            return self._json({"ok": False, "error": "forbidden: 缺少本地令牌"}, 403)
         self._post_api(u.path, self._body())
 
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
+        if not self._authorized():
+            return self._json({"ok": False, "error": "forbidden: 缺少本地令牌"}, 403)
         self._post_api(u.path, {"_delete": True})
 
     def _static(self, p):
@@ -594,12 +688,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, **ocr_installer.status()})
 
         if p == "/api/ocr/install":
+            # 这是个会下载安装组件的写操作，虽然是 GET 也必须带令牌
+            if not self._authorized():
+                return self._json({"ok": False, "error": "forbidden: 缺少本地令牌"}, 403)
             started = ocr_installer.install_async(log=_log)
             return self._json({"ok": started,
                                "msg": "开始下载" if started else "正在安装中"})
 
         if p == "/api/where":
-            return self._json({"ok": True, "root": ROOT})
+            return self._json({"ok": True, "root": ROOT, "version": VERSION,
+                               "pid": os.getpid()})
 
         if p == "/api/quiz/count":
             user = STORE.get_user()
@@ -638,6 +736,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST API
     def _post_api(self, p, body):
+        if p == "/api/exit":
+            # 浏览器回退模式没有窗口可关，给界面一个正经的退出入口（BUG-009）
+            EXIT.set()
+            self._json({"ok": True, "messages": ["程序即将退出"]})
+            threading.Timer(0.6, lambda: os._exit(0)).start()
+            return
+
         if p == "/api/service/start":
             if not (ENGINE.thread and ENGINE.thread.is_alive()):
                 ENGINE.start()
@@ -709,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     _log("更新失败: {}".format(e))
 
-            threading.Thread(target=_do_apply, daemon=True, name="ota").start()
+            _spawn("ota", _do_apply)
             return self._json({"ok": True, "messages": ["更新已开始"]})
 
         m = re.match(r"^/api/quiz/(\d+)/(submit|skip|retry|score)$", p)

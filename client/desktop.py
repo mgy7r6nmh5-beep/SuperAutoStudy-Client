@@ -13,6 +13,7 @@
 """
 
 import ctypes
+import json
 import os
 import socket
 import sys
@@ -22,8 +23,18 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(BASE_DIR)
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+
+# Windows 控制台/重定向默认 GBK，日志里出现「•」会抛 UnicodeEncodeError（BUG-001）
+for _name in ("stdout", "stderr"):
+    _f = getattr(sys, _name, None)
+    if _f is not None:
+        try:
+            _f.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 # 模块级：本进程正在使用的 HTTP 服务实例。
 # updater 在 OTA 重启前会主动 shutdown 它，让 3080 立刻释放 —— 这是
@@ -55,6 +66,9 @@ def fallback_to_browser(port, reason):
     import webbrowser
 
     url = "http://127.0.0.1:{}".format(port)
+    tok = _read_token()
+    if tok:
+        url += "/?t=" + tok
     opened = False
     try:
         opened = bool(webbrowser.open(url))
@@ -67,14 +81,20 @@ def fallback_to_browser(port, reason):
     if not opened:
         msg += "\n浏览器没能自动打开，请手动把上面的地址复制到浏览器。\n"
     msg += ("\n点「确定」后程序会继续在后台运行。\n"
-            "要彻底退出，请在任务管理器里结束 pythonw.exe。")
+            "要退出请在界面里点「退出程序」（设置页最下面）。")
     fatal("SuperAutoStudy 窗口打不开（已改用浏览器）", msg)
 
+    # 以前这里 while True: sleep(3600)，只能去任务管理器杀进程（BUG-009）。
+    # 现在等 /api/exit 给的退出信号。
     try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        pass
+        import server as _svc
+        _svc.EXIT.wait()
+    except Exception:
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
 
 
 
@@ -92,16 +112,56 @@ def wait_port(port, timeout=12.0):
     return False
 
 
+def probe_state(port, timeout=1.5):
+    """端口上实例的 /api/state；连不上或不是 JSON 返回 None。"""
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:{}/api/state".format(port), timeout=timeout) as r:
+            if not (200 <= r.status < 300):
+                return None
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+
+
 def http_ok(port, timeout=1.5):
     """端口上是否有一个「能正常应答」的本地服务。
 
     只探测 TCP 端口是不够的：OTA 更新重启时，旧实例的端口在退出前一直可连，
     但它已经不再服务了。真正请求一次接口才能区分「活着的实例」和「将死的僵尸」。
     """
+    return probe_state(port, timeout) is not None
+
+
+def _same_root(state):
+    root = ((state or {}).get("services") or {}).get("root") or ""
+    if not root:
+        return False
     try:
-        with urllib.request.urlopen(
-                "http://127.0.0.1:{}/api/state".format(port), timeout=timeout) as r:
-            return 200 <= r.status < 300
+        return os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(ROOT))
+    except Exception:
+        return False
+
+
+def _read_token():
+    try:
+        with open(os.path.join(BASE_DIR, ".local_token"), encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _rollback_if_update_broken():
+    """上次 OTA 替换文件后新版本起不来：自动回滚到备份再试（BUG-010）。"""
+    try:
+        import updater as _upd
+        j = _upd.read_journal(ROOT)
+        if not j or j.get("phase") != "applying":
+            return False
+        backup = os.path.join(ROOT, j.get("backup") or "")
+        ok = _upd.rollback_client(ROOT, backup)
+        _upd.clear_journal(ROOT)
+        return ok
     except Exception:
         return False
 
@@ -112,15 +172,26 @@ def main():
     try:
         import server as svc
     except Exception as exc:  # 依赖缺失 / 语法错误
-        fatal("SuperAutoStudy 启动失败",
-              "加载本地服务模块失败：\n{}\n\n"
-              "请确认压缩包已完整解压（python 与 client 目录都在）。".format(exc))
-        return 1
+        if _rollback_if_update_broken():
+            import importlib
+            importlib.invalidate_caches()
+            try:
+                import server as svc
+            except Exception as exc2:
+                fatal("SuperAutoStudy 启动失败",
+                      "加载本地服务模块失败（已尝试回滚更新）：\n{}".format(exc2))
+                return 1
+        else:
+            fatal("SuperAutoStudy 启动失败",
+                  "加载本地服务模块失败：\n{}\n\n"
+                  "请确认压缩包已完整解压（python 与 client 目录都在）。".format(exc))
+            return 1
 
     port = svc.CLIENT_PORT
     httpd = None
 
     reuse = False
+    state = None
     if wait_port(port, timeout=0.4):
         # 端口上有服务。但 OTA 更新重启时，它可能是「正在退出」的旧实例
         # （updater 先拉起新客户端，自己稍后才 os._exit）。所以不能看一眼就复用：
@@ -128,10 +199,24 @@ def main():
         # 中途失去响应就说明是僵尸，由本进程接管服务，否则 3080 会彻底没人监听。
         for _ in range(4):                     # 约 6 秒
             time.sleep(1.5)
-            if not http_ok(port, 1.5):
+            state = probe_state(port, 1.5)
+            if state is None:
                 break
         else:
             reuse = True
+
+    if reuse:
+        # 3080 上可能是另一个安装目录的旧版本在跑（BUG-003）。以前直接复用，
+        # 用户以为开的是新版本，其实请求全被旧版本接走了。
+        if not _same_root(state):
+            other = ((state or {}).get("services") or {}).get("root") or "未知"
+            fatal("SuperAutoStudy 已在别处运行",
+                  "本地端口 {} 被另一个 SuperAutoStudy 实例占用：\n{}\n\n"
+                  "当前目录：{}\n\n"
+                  "请先关闭那个实例（或结束它的 pythonw.exe）再启动本程序。"
+                  .format(port, other, ROOT))
+            return 1
+        # 同一个目录的实例在跑（比如 OTA 重启中）：复用没问题
 
     if not reuse:
         try:
@@ -154,15 +239,27 @@ def main():
             fatal("SuperAutoStudy 启动失败", "本地服务没能起来（端口 {}）。".format(port))
             return 1
 
+    # 服务已经正常起来：把上次更新的日志清掉，表示新版本可用（BUG-010）
+    try:
+        import updater as _upd
+        if _upd.read_journal(ROOT):
+            _upd.clear_journal(ROOT)
+    except Exception:
+        pass
+
     try:
         import webview
     except Exception as exc:
         fallback_to_browser(port, "缺少 WebView2 运行环境，无法打开窗口：\n{}".format(exc))
         return 0
 
+    url = "http://127.0.0.1:{}".format(port)
+    tok = _read_token()
+    if tok:
+        url += "/?t=" + tok
     webview.create_window(
         "SuperAutoStudy",
-        "http://127.0.0.1:{}".format(port),
+        url,
         width=1380, height=900,
         min_size=(1024, 680),
         background_color="#0E1116",

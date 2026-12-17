@@ -751,6 +751,16 @@ function viewSettings(d) {
       <div id="update-body"></div>
     </div>
 
+    <div class="panel" style="margin-top:var(--s4)">
+      <div class="panel-head">
+        <span class="panel-title">退出程序</span>
+        <span class="hint">彻底结束后台进程（浏览器模式下也有效）</span>
+      </div>
+      <div class="row">
+        <button class="btn btn-ghost" data-act="exit-app">退出程序</button>
+      </div>
+    </div>
+
     <details class="panel log-fold" style="margin-top:var(--s4)">
       <summary class="panel-head" style="cursor:pointer">
         <span class="panel-title">运行日志</span>
@@ -1900,6 +1910,13 @@ document.addEventListener('click', async (e) => {
   // ---- AI 配置
   if (act === 'save-ai') return doSaveAiConfig();
   if (act === 'test-ai') return doTestAiConfig();
+  if (act === 'exit-app') {
+    if (!confirm('确定退出 SuperAutoStudy？后台服务会一起停掉。')) return;
+    api('/api/exit', { method: 'POST', body: {} }).then(() => {
+      toast('程序已退出，可以关闭这个页面了');
+    });
+    return;
+  }
 });
 
 document.addEventListener('change', (e) => {

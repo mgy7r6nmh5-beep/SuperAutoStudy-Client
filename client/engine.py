@@ -187,14 +187,27 @@ class Store:
         return self.one("SELECT * FROM th_wk_user ORDER BY id DESC LIMIT 1")
 
     def save_user(self, account, password, cookies, school_name="", name="", fid=""):
+        """只存会话 cookie，不存明文密码（BUG-007）。password 参数保留只为兼容旧调用。"""
         old = self.get_user(account)
         if old:
-            self.execute("UPDATE th_wk_user SET password=?,cookies=?,school_name=?,name=?,fid=? WHERE id=?",
-                         (password, cookies, school_name, name, fid, old["id"]))
+            self.execute("UPDATE th_wk_user SET password='',cookies=?,school_name=?,name=?,fid=? WHERE id=?",
+                         (cookies, school_name, name, fid, old["id"]))
             return old["id"]
         return self.execute(
             "INSERT INTO th_wk_user(account,password,school_name,name,fid,cookies) VALUES(?,?,?,?,?,?)",
-            (account, password, school_name, name, fid, cookies))
+            (account, "", school_name, name, fid, cookies))
+
+    def purge_passwords(self):
+        """把历史版本存下的明文密码清空。"""
+        n = 0
+        for table in ("th_wk_user", "th_wk_queue"):
+            try:
+                before = self.one("SELECT COUNT(*) AS n FROM {} WHERE password IS NOT NULL AND password<>''".format(table))
+                self.execute("UPDATE {} SET password='' WHERE password IS NOT NULL AND password<>''".format(table))
+                n += int((before or {}).get("n") or 0)
+            except Exception:
+                pass
+        return n
 
     # ---- queue
     def queue_all(self):
@@ -224,7 +237,7 @@ class Store:
         self.execute("""INSERT INTO th_wk_queue
             (id,login_account,password,course_id,course_name,priority,status,retry_count,creat_time)
             VALUES(?,?,?,?,?,?,0,0,?)""",
-                     (qid, account, password, course_id, course_name, priority, ts))
+                     (qid, account, "", course_id, course_name, priority, ts))
         return qid
 
     def queue_remove(self, qid):
@@ -564,7 +577,10 @@ class StudyEngine:
         return self._current_qid
 
     def log(self, msg):
-        self.log_fn(msg)
+        try:
+            self.log_fn(msg)
+        except Exception:
+            pass
 
     # ---- 风控
 

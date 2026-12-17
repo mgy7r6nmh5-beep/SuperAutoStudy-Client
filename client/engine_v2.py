@@ -24,6 +24,7 @@ import re
 import ssl
 import threading
 import time
+import traceback
 import http.client
 import urllib.error
 import urllib.parse
@@ -41,6 +42,22 @@ from engine import (REPORT_MAX_RETRIES, Store, UA, SEC_CH_UA, VIDEO_REFERER, BAS
 
 class EngineError(Exception):
     pass
+
+
+def classify_error(exc):
+    """异常分类，返回 (kind, retryable, 提示)。区分「重试也没用」和「环境抖动」。"""
+    msg = str(exc) or ""
+    low = msg.lower()
+    if isinstance(exc, UnicodeError) or "codec can't" in low or "unicodeencodeerror" in low:
+        return "encoding", False, "字符编码错误，任务已中止（不是任务本身的问题）"
+    if any(k in msg for k in ("登录", "Cookie", "cookie", "passport", "重新登录")):
+        return "auth", False, "登录失效，请重新登录后再刷"
+    if any(k in msg for k in ("9010", "风控", "验证码")):
+        return "risk", True, "命中平台风控"
+    if ("HTTP 0" in msg or "timed out" in low or "timeout" in low
+            or "请求失败" in msg or "Connection" in msg or "连接" in msg):
+        return "network", True, "网络异常"
+    return "other", True, msg[:120]
 
 
 # 风控退避状态（对齐 Java CourseUtil 的 static 字段）
@@ -236,11 +253,11 @@ class NetClient:
                         self._captcha_tried = True
                         try:
                             import extras
-                            if extras.Captcha(self).try_pass(log=print):
+                            if extras.Captcha(self).try_pass(log=self._safe_log):
                                 self._captcha_tried = False
                                 continue
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            self._safe_log("自动过验证码失败: {}".format(e))
                     _enter_risk_backoff()
                     return r.status, text
                 _clear_risk_backoff()
@@ -280,8 +297,8 @@ class NetClient:
                 self.store.execute(
                     "UPDATE th_wk_user SET cookies=? WHERE account=?",
                     (cookie_str, self.account))
-            except Exception:
-                pass
+            except Exception as e:
+                self._safe_log("保存 cookie 失败: {}".format(e))
 
     @property
     def uid(self):
@@ -323,8 +340,8 @@ class NetClient:
                         if c.get("courseId") not in seen:
                             seen.add(c.get("courseId"))
                             cs.append(c)
-        except Exception:
-            pass
+        except Exception as e:
+            self._safe_log("解析课程列表失败: {}".format(e))
         self._courses_cache = (cs, time.time())
         return cs
 
@@ -469,7 +486,9 @@ class StudyEngine2:
 
     def __init__(self, store, log_fn=None, on_event=None, settings_fn=None):
         self.store = store
-        self.log = log_fn or (lambda m: None)
+        self._log_fn = log_fn or (lambda m: None)
+        # 日志回调自己出错（比如控制台编码炸了）不能把任务带崩
+        self.log = self._safe_log
         self.on_event = on_event or (lambda t, d: None)
         # 设置读取（学习次数/通知/未开放策略）
         self.settings_fn = settings_fn or (lambda: {})
@@ -477,6 +496,12 @@ class StudyEngine2:
         self.cmd_q = queue.Queue()
         self.thread = None
         self.running = False
+
+    def _safe_log(self, msg):
+        try:
+            self._log_fn(msg)
+        except Exception:
+            pass
 
     # ---- 外部控制
 
@@ -553,8 +578,9 @@ class StudyEngine2:
                 consecutive_fail += 1
                 self.ctx.phase = "error"
                 self.ctx.detail = "{}: {}".format(type(e).__name__, e)
-                self.log("引擎异常[{}] 连续{}次: {}".format(
-                    cmd, consecutive_fail, self.ctx.detail))
+                self.log("引擎异常[{}] 连续{}次: {}\n{}".format(
+                    cmd, consecutive_fail, self.ctx.detail,
+                    traceback.format_exc(limit=4)))
                 # 指数退避，上限 60 秒：避免瞬时故障刷屏，也避免把线程卡死
                 backoff = min(60, 2 ** min(consecutive_fail, 6))
                 time.sleep(backoff)
@@ -632,25 +658,33 @@ class StudyEngine2:
             # 异常退出时任务可能卡在 PROCESSING(1)，必须退回 PENDING 才能被再次认领
             cur = self.store.one("SELECT status,retry_count FROM th_wk_queue WHERE id=?", (task["id"],))
             if cur and cur["status"] == PROCESSING:
-                msg = str(e)
-                # 网络类失败（超时/HTTP 0/连接重置）是环境问题，不是任务本身失败，
-                # 不消耗 retry_count，否则网络抖几次就把任务判死。
-                is_net = ("HTTP 0" in msg or "timed out" in msg.lower()
-                          or "请求失败" in msg or "Connection" in msg
-                          or "timeout" in msg.lower())
+                kind, retryable, hint = classify_error(e)
                 retry = int(cur.get("retry_count") or 0)
-                if is_net:
+                if not retryable:
+                    # 编码/登录失效这类重试也没用：直接标异常并写明原因，别耗 5 次
+                    self.store.queue_set_status(task["id"], ABNORMAL)
+                    self.log("任务中止[{}]: {} — {}".format(
+                        kind, task.get("course_name"), hint))
+                    try:
+                        log = self.store.log_latest(task["login_account"], task["course_name"])
+                        if log:
+                            self.store.log_update(log["id"], status=ABNORMAL,
+                                                  error_message="[{}] {}".format(kind, hint))
+                    except Exception:
+                        pass
+                elif kind == "network":
                     self.store.queue_set_status(task["id"], PENDING)
                     self.log("网络异常退回队列（不计重试）: {} ({})".format(
                         task.get("course_name"), e))
-                    # 网络问题退避 30 秒，别立刻又撞同一堵墙
                     time.sleep(30)
                 elif retry + 1 >= MAX_AUTO_RETRY:
                     self.store.queue_set_status(task["id"], ABNORMAL, retry_delta=1)
-                    self.log("任务异常退回队列: {} ({})".format(task.get("course_name"), e))
+                    self.log("任务异常退回队列（已达重试上限 {}）: {} [{}] ({})".format(
+                        MAX_AUTO_RETRY, task.get("course_name"), kind, e))
                 else:
                     self.store.queue_set_status(task["id"], PENDING, retry_delta=1)
-                    self.log("任务异常退回队列: {} ({})".format(task.get("course_name"), e))
+                    self.log("任务异常退回队列: {} [{}] ({})".format(
+                        task.get("course_name"), kind, e))
             raise
         finally:
             self.ctx.current_qid = None

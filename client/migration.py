@@ -25,7 +25,37 @@ TABLES = ("th_wk_user", "th_wk_queue", "th_wk_log", "th_wk_quiz")
 
 
 def _log(msg):
-    print("[migrate] " + msg, flush=True)
+    try:
+        print("[migrate] " + msg, flush=True)
+    except Exception:
+        pass
+
+
+def _short_path(path):
+    """Windows 8.3 短路径：把中文目录换成纯 ASCII 的短名，旧版 mysqld 才认。"""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024)
+        if n and buf.value:
+            return buf.value
+    except Exception:
+        pass
+    return path
+
+
+def _write_text_ini(path, text):
+    """写 my.ini：优先 ASCII（短路径后），不行退回 GBK（中文 Windows 的 ANSI），最后 UTF-8。"""
+    for enc in ("ascii", "gbk", "utf-8"):
+        try:
+            with open(path, "w", encoding=enc) as f:
+                f.write(text)
+            return enc
+        except UnicodeEncodeError:
+            continue
+    with open(path, "w", encoding="utf-8", errors="replace") as f:
+        f.write(text)
+    return "utf-8"
 
 
 def _table_cols(conn, table):
@@ -86,25 +116,39 @@ def _mysql_export():
     bindir = os.path.join(ROOT, "mysql57", "bin")
     mysqld = os.path.join(bindir, "mysqld.exe")
     mysql = os.path.join(bindir, "mysql.exe")
+    mysqladmin = os.path.join(bindir, "mysqladmin.exe")
     datadir = os.path.join(ROOT, "mysql57", "data")
-    myini = os.path.join(ROOT, "my.ini")
     if not all(os.path.exists(p) for p in (mysqld, mysql, datadir)):
         _log("旧 MySQL 运行时不完整，跳过 MySQL 迁移")
         return {}
 
-    # 临时 my.ini（端口用 3307 避免冲突）
+    # 中文安装路径写进 my.ini 旧版 mysqld 读不了；以前用 ascii 写直接崩。
+    # 先换成 8.3 短路径，再按 ascii→gbk→utf-8 回退（BUG-002）。
+    base_ascii = _short_path(os.path.join(ROOT, "mysql57")).replace("\\", "/")
+    data_ascii = _short_path(datadir).replace("\\", "/")
+    log_ascii = _short_path(BASE_DIR).replace("\\", "/") + "/_migration_mysql.log"
     tmp_ini = os.path.join(BASE_DIR, "_migration_my.ini")
-    with open(tmp_ini, "w", encoding="ascii") as f:
-        f.write("[mysqld]\n")
-        f.write("basedir={}\n".format(os.path.join(ROOT, "mysql57").replace("\\", "/")))
-        f.write("datadir={}\n".format(datadir.replace("\\", "/")))
-        f.write("port=3307\n")
-        f.write("bind-address=127.0.0.1\n")
-        f.write("skip-networking=0\n")
-        f.write("log-error={}\n".format(os.path.join(BASE_DIR, "_migration_mysql.log").replace("\\", "/")))
-        f.write("innodb_log_file_size=16M\n")
-        f.write("innodb_log_files_in_group=2\n")
-        f.write("default-authentication-plugin=mysql_native_password\n")
+    ini_text = (
+        "[mysqld]\n"
+        "basedir={}\n"
+        "datadir={}\n"
+        "port=3307\n"
+        "bind-address=127.0.0.1\n"
+        "skip-networking=0\n"
+        "log-error={}\n"
+        "innodb_log_file_size=16M\n"
+        "innodb_log_files_in_group=2\n"
+        "default-authentication-plugin=mysql_native_password\n"
+        # 旧版把 root 密码写死在代码里。改成跳过权限表启动，迁移期间不校验密码，
+        # 用完即关（BUG-008）。
+        "skip-grant-tables\n"
+    ).format(base_ascii, data_ascii, log_ascii)
+    _write_text_ini(tmp_ini, ini_text)
+
+    def _mysql_cmd(sql, timeout=10):
+        return subprocess.run(
+            [mysql, "-h", "127.0.0.1", "-P", "3307", "-uroot", "-N", "-B", "-e", sql],
+            capture_output=True, timeout=timeout)
 
     proc = None
     try:
@@ -115,11 +159,11 @@ def _mysql_export():
             creationflags=CREATE_NO_WINDOW)
         # 等 mysqld 就绪
         for _ in range(30):
-            r = subprocess.run(
-                [mysql, "-h", "127.0.0.1", "-P", "3307", "-uroot",
-                 "-pSuperAuto2026", "-N", "-B", "-e", "SELECT 1"],
-                capture_output=True, timeout=5)
-            if r.returncode == 0:
+            try:
+                r = _mysql_cmd("SELECT 1", timeout=5)
+            except Exception:
+                r = None
+            if r is not None and r.returncode == 0:
                 break
             time.sleep(0.5)
         else:
@@ -128,20 +172,12 @@ def _mysql_export():
 
         result = {}
         for table in TABLES:
-            r = subprocess.run(
-                [mysql, "-h", "127.0.0.1", "-P", "3307", "-uroot",
-                 "-pSuperAuto2026", "-N", "-B", "-e",
-                 "SELECT * FROM tihai.{}".format(table)],
-                capture_output=True, timeout=30)
+            r = _mysql_cmd("SELECT * FROM tihai.{}".format(table), timeout=30)
             if r.returncode != 0:
                 continue
             lines = r.stdout.decode("utf-8", "replace").splitlines()
             # 先看列数
-            r2 = subprocess.run(
-                [mysql, "-h", "127.0.0.1", "-P", "3307", "-uroot",
-                 "-pSuperAuto2026", "-N", "-B", "-e",
-                 "SHOW COLUMNS FROM tihai.{}".format(table)],
-                capture_output=True, timeout=10)
+            r2 = _mysql_cmd("SHOW COLUMNS FROM tihai.{}".format(table), timeout=10)
             cols = [l.split("\t")[0] for l in r2.stdout.decode("utf-8", "replace").splitlines()]
             rows = []
             for line in lines:
@@ -156,7 +192,22 @@ def _mysql_export():
         return {}
     finally:
         if proc:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/F"], capture_output=True)
+            # 先让 mysqld 正常关，等不到再强杀，避免 InnoDB 写一半（BUG-008）
+            try:
+                if os.path.exists(mysqladmin):
+                    subprocess.run(
+                        [mysqladmin, "-h", "127.0.0.1", "-P", "3307", "-uroot", "shutdown"],
+                        capture_output=True, timeout=15)
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=15)
+            except Exception:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/F"],
+                                   capture_output=True)
+                except Exception:
+                    pass
         for p in (tmp_ini, os.path.join(BASE_DIR, "_migration_mysql.log")):
             try:
                 os.remove(p)
@@ -208,10 +259,16 @@ def migrate(force=False):
         mysql_data = _mysql_export()
         if mysql_data:
             n += _import_mysql_data(conn, mysql_data)
+        # 旧库里的明文密码不迁移（BUG-007）
+        for table in ("th_wk_user", "th_wk_queue"):
+            try:
+                conn.execute("UPDATE {} SET password='' WHERE password IS NOT NULL AND password<>''".format(table))
+            except Exception:
+                pass
         conn.commit()
     finally:
         conn.close()
-    with open(MARK_PATH, "w") as f:
+    with open(MARK_PATH, "w", encoding="utf-8") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " imported={}\n".format(n))
     _log("迁移完成，共导入 {} 条".format(n))
     return n
