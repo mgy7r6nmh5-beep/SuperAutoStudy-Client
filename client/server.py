@@ -514,6 +514,45 @@ def tail_lines(path, n=300, max_bytes=200000):
         return []
 
 
+def _recent_videos(limit=8):
+    """首页「最近完成」用的列表：每门课只取最新一条，新的排前面。
+
+    前端要的是 {course, job, result, status}，旧版只给了 job，结果
+    复核完成的记录 current_job 是空的，界面就显示成一行空白 + 红色感叹号。
+    """
+    rows = STORE.query(
+        """SELECT l.course_name, l.status, l.current_job, l.remark
+             FROM th_wk_log l
+             JOIN (SELECT course_name, MAX(id) AS mid FROM th_wk_log
+                    WHERE login_account=(SELECT account FROM th_wk_user LIMIT 1)
+                    GROUP BY course_name) m ON l.id = m.mid
+            ORDER BY l.id DESC LIMIT ?""", (limit,))
+    if not rows:
+        rows = STORE.query(
+            "SELECT course_name,status,current_job,remark FROM th_wk_log ORDER BY id DESC LIMIT ?",
+            (limit,))
+    out = []
+    for x in rows:
+        ok = x["status"] == 4
+        remark = x["remark"] or ""
+        if not ok:
+            result = "异常"
+        elif "跳过" in remark:
+            result = "已跳过"
+        elif "复核" in remark or "无待完成" in remark:
+            result = "复核通过"
+        else:
+            result = "任务完成"
+        out.append({
+            "course": x["course_name"] or "",
+            "status": "ok" if ok else "err",
+            # 文件名没有时退回课程名，保证这一行不是空白
+            "job": x["current_job"] or x["course_name"] or "",
+            "result": result,
+        })
+    return out
+
+
 def build_state():
     snap = ENGINE.snapshot()
     running = bool(ENGINE.thread and ENGINE.thread.is_alive())
@@ -530,7 +569,7 @@ def build_state():
         "settings": SETTINGS.data,
         "quizPending": QUIZ.pending_count(user["account"]) if user else 0,
         "keep_awake": dict(_KEEP_AWAKE, enabled=bool(SETTINGS.data.get("keep_awake"))),
-        "recentVideos": [{"course": x["course_name"], "status": "ok" if x["status"] == 4 else "err", "job": x.get("current_job") or ""} for x in STORE.query("SELECT course_name,status,current_job FROM th_wk_log ORDER BY id DESC LIMIT 5")], "update": update_public_state(),
+        "recentVideos": _recent_videos(), "update": update_public_state(),
     }
 
     # 引擎当前正在处理的那一行：靠快照里的 current_qid 认，比看 status 靠谱

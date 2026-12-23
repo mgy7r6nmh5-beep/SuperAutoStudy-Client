@@ -356,14 +356,17 @@ function viewOverview(d) {
       </div>
     </div>`).join('') : `<div class="dash-empty">队列里没有待刷课程</div>`;
 
-  // ---- 最近完成
-  const recent = (d.recentVideos || []).slice().reverse().slice(0, 8);
+  // ---- 最近完成（后端已按时间倒序，新的在前）
+  const recent = (d.recentVideos || []).slice(0, 8);
   const recentHtml = recent.length ? recent.map(r => {
-    const ok = /计分$/.test(r.result);
+    // 旧接口没有 result，只有 status；两种都兼容，别让 /计分$/ 把 undefined 判成失败
+    const ok = r.status ? r.status === 'ok' : /计分$/.test(r.result || '');
+    const name = r.job || r.course || '（未知课程）';
+    const tag = r.result || (ok ? '已完成' : '异常');
     return `<div class="recent-row">
       <span class="recent-mark ${ok ? 'ok' : 'no'}">${ok ? '✓' : '!'}</span>
-      <span class="recent-name" title="${esc(r.job)}">${esc(r.job)}</span>
-      <span class="mono" style="font-size:10px;color:var(--fg-2)">${esc(r.result)}</span>
+      <span class="recent-name" title="${esc(name)}">${esc(name)}</span>
+      <span class="mono" style="font-size:10px;color:var(--fg-2)">${esc(tag)}</span>
     </div>`;
   }).join('') : `<div class="dash-empty">还没有完成记录</div>`;
 
